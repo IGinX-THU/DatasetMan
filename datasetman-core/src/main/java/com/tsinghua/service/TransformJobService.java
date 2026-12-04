@@ -303,7 +303,7 @@ public class TransformJobService {
 
             TaskInfo taskInfo = new TaskInfo(taskType, dataFlowType);
 
-            if (taskType == TaskType.IGINX) {
+            if (taskType == TaskType.SQL) {
                 List<String> sqlList;
                 // 优先使用sqlSnippetId引用SQL脚本（新方式）
                 if (taskInfoDto.getSqlSnippetId() != null) {

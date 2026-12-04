@@ -246,9 +246,9 @@ class DataSourceUiTest extends UiTestBase {
         loginPage.sleep(500);
         assertTrue(loginPage.findInShadowById(HOST_REGISTER, "relationalFields").isDisplayed(),
                 "关系型数据库特定字段应可见");
-        loginPage.selectInShadowById(HOST_REGISTER, "engine", "dm");
+        loginPage.selectInShadowById(HOST_REGISTER, "engine", "dameng");
         Select engineSelect = new Select(loginPage.findInShadowById(HOST_REGISTER, "engine"));
-        assertEquals("dm", engineSelect.getFirstSelectedOption().getAttribute("value"),
+        assertEquals("dameng", engineSelect.getFirstSelectedOption().getAttribute("value"),
                 "应选中Dameng引擎");
     }
 

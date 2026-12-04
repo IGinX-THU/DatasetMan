@@ -15,7 +15,7 @@ import java.util.Map;
 public class RelationalStorageRequest extends StorageEngineRegisterWrapper {
 
     @NotBlank(message = "数据库引擎不能为空")
-    @ApiModelProperty(value = "数据库引擎(mysql/postgresql)", example = "postgresql", required = true)
+    @ApiModelProperty(value = "数据库引擎(mysql/postgresql/oracle/oceanbase/dameng)", example = "postgresql", required = true)
     private String engine;
 
     @ApiModelProperty(value = "数据库用户名", example = "postgres", required = true)

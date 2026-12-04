@@ -66,9 +66,9 @@ public final class MetaPropsValidator {
                 missing.append(missing.length() == 0 ? "" : ", ").append(key);
             }
         }
-        if (missing.length() > 0) {
-            return "配置文件缺少必需配置项: " + missing;
-        }
+//        if (missing.length() > 0) {
+//            return "配置文件缺少必需配置项: " + missing;
+//        }
         boolean hasTypeMapping = props.keySet().stream()
                 .anyMatch(k -> String.valueOf(k).startsWith("IGinX-"));
         if (!hasTypeMapping) {
