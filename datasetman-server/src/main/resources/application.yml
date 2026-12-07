@@ -26,7 +26,7 @@ iginx:
 # Spring配置
 spring:
   application:
-    name: 多模态知识底座
+    name: 航空发动机设计异构信息实时集成与查询中间件系统
   servlet:
     multipart:
       # 设置单个文件的最大大小，例如 2GB

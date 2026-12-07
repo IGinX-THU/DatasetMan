@@ -9,7 +9,7 @@
     <packaging>pom</packaging>
 
     <name>datasetman Parent</name>
-    <description>多模态知识底座 - 父项目</description>
+    <description>航空发动机设计异构信息实时集成与查询中间件系统 - 父项目</description>
 
     <modules>
         <module>datasetman-common</module>

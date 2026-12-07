@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>多模态知识底座</title>
+    <title>航空发动机设计异构信息实时集成与查询中间件系统</title>
     <link rel="icon" type="image/x-icon" href="./favicon.ico">
     <link rel="stylesheet" href="./css/reset.css">
     <link rel="stylesheet" href="./css/icons.css">
@@ -38,10 +38,10 @@
         </div>
         <div class="bottom-sidebar-spacer">清华信息国家研究中心</div>
         <div class="bottom-sidebar-icons right-sidebar-icons">
-            <div class="bottom-sidebar-icon right-sidebar-icon active" data-target="right" data-panel="dataset" title="数据集">
+            <div class="bottom-sidebar-icon right-sidebar-icon active" data-target="right" data-panel="dataset" title="数据集" style="display:none;">
                 <span class="sidebar-tab-icon">📦</span>
             </div>
-            <div class="bottom-sidebar-icon right-sidebar-icon" data-target="right" data-panel="knowledge" title="知识图谱">
+            <div class="bottom-sidebar-icon right-sidebar-icon" data-target="right" data-panel="knowledge" title="知识图谱" style="display:none;">
                 <span class="sidebar-tab-icon">🧠</span>
             </div>
         </div>
@@ -150,7 +150,7 @@
 <header class="top-nav">
     <div class="nav-tabs">
         <span class="tab dropdown active" id="menu-home">主页</span>
-        <span class="tab dropdown" id="datasetDropdown">
+        <span class="tab dropdown" id="datasetDropdown" style="display:none;">
                 <span class="dropdown-trigger">数据集</span>
                 <ul class="dropdown-menu">
                     <li id="menu-dataset-create">创建数据集</li>
@@ -164,7 +164,7 @@
                     <li id="menu-register-heterogeneous-data-source">注册异构数据源</li>
                 </ul>
             </span>
-        <span class="tab dropdown" id="jobDropdown">
+        <span class="tab dropdown" id="jobDropdown" style="display:none;">
                 <span class="dropdown-trigger">作业</span>
                 <ul class="dropdown-menu">
                     <li id="menu-sql-snippet-management">SQL脚本管理</li>
@@ -172,21 +172,21 @@
                     <li id="menu-job-management">Transform任务管理</li>
                 </ul>
             </span>
-        <span class="tab dropdown" id="functionDropdown">
+        <span class="tab dropdown" id="functionDropdown" style="display:none;">
                 <span class="dropdown-trigger">函数</span>
                 <ul class="dropdown-menu">
                     <li id="menu-transform-management">Transform托管</li>
                     <li id="menu-udf-management">UDF托管</li>
                 </ul>
             </span>
-        <span class="tab dropdown" id="qualityDropdown">
+        <span class="tab dropdown" id="qualityDropdown" style="display:none;">
                 <span class="dropdown-trigger">测评</span>
                 <ul class="dropdown-menu">
                     <li id="menu-evaluation-criteria">评价准则</li>
                     <li id="menu-quality-assessment">质量测评</li>
                 </ul>
             </span>
-        <span class="tab dropdown" id="knowledgeGraphDropdown">
+        <span class="tab dropdown" id="knowledgeGraphDropdown" style="display:none;">
                 <span class="dropdown-trigger">知识图谱</span>
                 <ul class="dropdown-menu">
                     <li id="menu-knowledge-graph-upload">知识图谱构建</li>
@@ -238,7 +238,7 @@
         <span class="tab dropdown" id="helpDropdown">
                 <span class="dropdown-trigger">帮助</span>
                 <ul class="dropdown-menu">
-                    <li id="menu-user-manual">用户手册</li>
+                    <li id="menu-user-manual" style="display:none;">用户手册</li>
                     <li id="menu-about">关于</li>
                 </ul>
             </span>
@@ -255,7 +255,7 @@
 <!-- 功能按钮栏和标签栏合并区域 -->
 <div class="func-tab-container">
     <div class="ribbon-bar">
-        <div class="ribbon-group">
+        <div class="ribbon-group" style="display:none;">
             <div class="ribbon-group-title">数据集管理</div>
             <div class="ribbon-buttons">
                 <button class="ribbon-btn" id="btn-dataset-add">
@@ -269,7 +269,7 @@
             </div>
         </div>
 
-        <div class="ribbon-separator"></div>
+        <div class="ribbon-separator" style="display:none;"></div>
 
         <div class="ribbon-group">
             <div class="ribbon-group-title">数据源管理</div>
@@ -285,9 +285,9 @@
             </div>
         </div>
 
-        <div class="ribbon-separator"></div>
+        <div class="ribbon-separator" style="display:none;"></div>
 
-        <div class="ribbon-group">
+        <div class="ribbon-group" style="display:none;">
             <div class="ribbon-group-title">作业调度引擎</div>
             <div class="ribbon-buttons">
                 <button class="ribbon-btn" id="btn-sql-snippet">
@@ -305,9 +305,9 @@
             </div>
         </div>
 
-        <div class="ribbon-separator"></div>
+        <div class="ribbon-separator" style="display:none;"></div>
 
-        <div class="ribbon-group">
+        <div class="ribbon-group" style="display:none;">
             <div class="ribbon-group-title">函数管理</div>
             <div class="ribbon-buttons">
                 <button class="ribbon-btn" id="btn-func-transform">
@@ -321,9 +321,9 @@
             </div>
         </div>
 
-        <div class="ribbon-separator"></div>
+        <div class="ribbon-separator" style="display:none;"></div>
 
-        <div class="ribbon-group">
+        <div class="ribbon-group" style="display:none;">
             <div class="ribbon-group-title">质量评价</div>
             <div class="ribbon-buttons">
                 <button class="ribbon-btn" id="btn-evaluation-criteria">
@@ -337,9 +337,9 @@
             </div>
         </div>
 
-        <div class="ribbon-separator"></div>
+        <div class="ribbon-separator" style="display:none;"></div>
 
-        <div class="ribbon-group">
+        <div class="ribbon-group" style="display:none;">
             <div class="ribbon-group-title">知识图谱</div>
             <div class="ribbon-buttons">
                 <button class="ribbon-btn" id="btn-kg-upload">
@@ -431,12 +431,12 @@
     </div>
 
     <!-- 右侧分割条 -->
-    <div class="resizer right-resizer" id="rightResizer"></div>
+    <div class="resizer right-resizer" id="rightResizer" style="display:none;"></div>
 
     <!-- 右侧数据集 -->
-    <div class="sidebar right-sidebar" id="rightSidebar">
+    <div class="sidebar right-sidebar collapsed" id="rightSidebar" style="display:none;">
         <div class="sidebar-content-wrapper">
-            <div class="sidebar-panel right-sidebar-panel active" data-panel="dataset">
+            <div class="sidebar-panel right-sidebar-panel active" data-panel="dataset" style="display:none;">
                 <div class="sidebar-title">数据集</div>
                 <div class="kg-search-row">
                     <input id="datasetTreeFilter" class="kg-search-input" type="text" placeholder="搜索数据集名称...">
@@ -447,7 +447,7 @@
                 </div>
             </div>
             <!-- 知识图谱面板（分页查询+下拉加载，平铺列表非树形） -->
-            <div class="sidebar-panel right-sidebar-panel" data-panel="knowledge">
+            <div class="sidebar-panel right-sidebar-panel" data-panel="knowledge" style="display:none;">
                 <div class="sidebar-title">知识图谱</div>
                 <div class="kg-search-row">
                     <input id="knowledgeGraphTreeFilter" class="kg-search-input" type="text" placeholder="搜索图谱名称...">
