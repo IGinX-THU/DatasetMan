@@ -178,6 +178,26 @@ class FileSystemBrowser extends HTMLElement {
         this.loadFiles();
     }
 
+    /**
+     * SQL 快捷查询结果注入：直接渲染外部传入的结果集，不发起查询请求。
+     * 与 data/query 返回结构一致（{header, records}），首列作为文件/内容列渲染。
+     */
+    showWithData(sql, data) {
+        this.currentPath = sql;
+        this.style.display = 'block';
+        this.renderQueryResult({
+            header: Array.isArray(data.columns) ? data.columns : [],
+            records: (Array.isArray(data.rows) ? data.rows : []).map((r) => {
+                const obj = {};
+                (data.columns || []).forEach((c, i) => { obj[c] = Array.isArray(r) ? r[i] : null; });
+                return obj;
+            })
+        });
+        if (typeof this.renderBreadcrumb === 'function') {
+            this.renderBreadcrumb();
+        }
+    }
+
     async loadFiles() {
         console.log('加载文件系统数据:', this.currentPath);
 
@@ -633,6 +653,21 @@ class FileSystemBrowser extends HTMLElement {
         const fileColumn = header.find(h => h !== 'key');
         if (!fileColumn) {
             fileGrid.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">数据格式错误</div>';
+            return;
+        }
+
+        // 校验记录值是否为合法 Base64：SQL 快捷查询注入的普通文本结果不是文件二进制数据，
+        // 直接走文件预览会在 atob 解码时抛出 DOMException，此处提前拦截并提示切换视图
+        try {
+            this.base64ToUint8Array(records[0][fileColumn]);
+        } catch (e) {
+            console.warn('结果不是文件二进制数据（Base64），无法在文件数据视图中预览:', e);
+            fileGrid.innerHTML =
+                '<div style="padding: 24px; text-align: center; color: #999;">' +
+                '<div style="font-size: 40px; margin-bottom: 12px;">📄</div>' +
+                '<div style="font-size: 14px; margin-bottom: 8px;">当前结果格式不支持文件视图预览</div>' +
+                '<div style="font-size: 12px;">该结果不是文件二进制数据，请切换其他数据视图查看</div>' +
+                '</div>';
             return;
         }
 

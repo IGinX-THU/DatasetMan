@@ -452,6 +452,25 @@ class SemiStructuredViewer extends HTMLElement {
         }
     }
 
+    /**
+     * SQL 快捷查询结果注入：直接渲染外部传入的结果集，不发起查询请求。
+     * 每行作为一个文档条目展示。
+     */
+    showWithData(sql, data) {
+        this.currentPath = sql;
+        this.childPaths = [];
+        this.style.display = 'block';
+        this.renderQueryResult({
+            header: Array.isArray(data.columns) ? data.columns : [],
+            records: (Array.isArray(data.rows) ? data.rows : []).map((r) => {
+                const obj = {};
+                (data.columns || []).forEach((c, i) => { obj[c] = Array.isArray(r) ? r[i] : null; });
+                return obj;
+            })
+        });
+        this.renderBreadcrumb();
+    }
+
     hide() {
         this.style.display = 'none';
     }

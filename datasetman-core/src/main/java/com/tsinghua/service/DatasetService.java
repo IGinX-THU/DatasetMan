@@ -56,6 +56,44 @@ public class DatasetService {
         }
     }
 
+    /**
+     * SQL 快捷查询（ribbon 输入框专用，新接口，不影响原 testSQL 行为）：
+     * 将游标式 QueryDataSet 物化为 {columns, rows, truncated}，便于前端直接渲染表格。
+     */
+    public Object querySQL(String sql) {
+        try {
+            CommonUtil.validateSql(sql);
+            QueryDataSet queryDataSet = iginxSession.executeQuery(sql);
+            List<String> columns = queryDataSet.getColumnList();
+            List<List<Object>> rows = new ArrayList<>();
+            final int maxRows = 1000;
+            boolean truncated = false;
+            while (queryDataSet.hasMore()) {
+                if (rows.size() >= maxRows) {
+                    truncated = true;
+                    break;
+                }
+                Object[] row = queryDataSet.nextRow();
+                List<Object> values = new ArrayList<>(row.length);
+                for (Object v : row) {
+                    if (v instanceof byte[]) {
+                        values.add(new String((byte[]) v, StandardCharsets.UTF_8));
+                    } else {
+                        values.add(v);
+                    }
+                }
+                rows.add(values);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("columns", columns);
+            data.put("rows", rows);
+            data.put("truncated", truncated);
+            return data;
+        } catch (Exception e) {
+            return e.getMessage();
+        }
+    }
+
     public DatasetEntity saveDataset(DatasetRequest request) {
         request.getDatasetSql().forEach(CommonUtil::validateSql);
         long timestamp = System.currentTimeMillis();

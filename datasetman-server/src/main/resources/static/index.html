@@ -144,6 +144,11 @@
     <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="#FFC107"/>
     <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="none" stroke="#F57F17" stroke-width="0.5"/>
   </symbol>
+
+  <!-- 搜索图标 - Material Design Search -->
+  <symbol id="icon-search" viewBox="0 0 24 24">
+    <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" fill="#0078D4"/>
+  </symbol>
 </svg>
 
 <!-- 顶部导航栏（修复下拉标签嵌套，确保点击区域完整） -->
@@ -285,6 +290,27 @@
             </div>
         </div>
 
+        <div class="ribbon-separator"></div>
+
+        <div class="ribbon-group ribbon-sql-group">
+            <div class="ribbon-buttons ribbon-sql-buttons">
+                <span class="ribbon-view-label">数据视图</span>
+                <select id="modalitySwitch" class="ribbon-modality-select" title="手动切换显示组件">
+                    <option value="time_series">时序数据视图</option>
+                    <option value="file_system">文件数据视图</option>
+                    <option value="relational" selected>关系数据视图</option>
+                    <option value="semi_structured">半结构化数据视图</option>
+                    <option value="key_value">键值数据视图</option>
+                </select>
+                <span class="ribbon-sql-label">SQL查询</span>
+                <textarea id="sqlQueryInput" class="ribbon-sql-textarea" rows="2" placeholder="输入 SQL，按 Ctrl+Enter 执行；留空则查询左侧选中的数据节点"></textarea>
+                <button class="ribbon-btn" id="btn-sql-execute" title="执行 SQL (Ctrl+Enter)">
+                    <svg class="ribbon-btn-icon"><use href="#icon-search"></use></svg>
+                    <span class="ribbon-btn-text">执行</span>
+                </button>
+            </div>
+        </div>
+
         <div class="ribbon-separator" style="display:none;"></div>
 
         <div class="ribbon-group" style="display:none;">
@@ -359,13 +385,6 @@
             <div class="sidebar-panel left-sidebar-panel active" data-panel="data">
                 <div class="sidebar-title">
                     <span>数据资源库</span>
-                    <select id="modalitySwitch" class="modality-switch-select" title="手动切换显示组件">
-                        <option value="time_series">时序数据视图</option>
-                        <option value="file_system">文件数据视图</option>
-                        <option value="relational">关系数据视图</option>
-                        <option value="semi_structured">半结构化数据视图</option>
-                        <option value="key_value">键值数据视图</option>
-                    </select>
                 </div>
                 <div class="tree" id="dataSourceTree">
                     <!-- 数据源树将通过JavaScript动态加载 -->
@@ -507,6 +526,7 @@
 <script src="./lib/jszip/jszip.min.js"></script>
 <script src="./lib/docx-preview/docx-preview.min.js"></script>
 <script src="./js/desktop-shell.js"></script>
+<script src="./js/sql-query.js"></script>
 <script src="./js/main.js"></script>
 
 <!-- 修改密码模态框 -->

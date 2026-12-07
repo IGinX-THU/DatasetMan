@@ -357,6 +357,27 @@ class KeyValueViewer extends HTMLElement {
         }
     }
 
+    /**
+     * SQL 快捷查询结果注入：直接渲染外部传入的结果集，不发起查询请求。
+     * 首列作为键，其余列合并为值。
+     */
+    showWithData(sql, data) {
+        this.currentPath = sql;
+        this.wildcardPath = null;
+        this.hashKeyPath = null;
+        this.hashValuePath = null;
+        this.style.display = 'block';
+        this.renderQueryResult({
+            header: Array.isArray(data.columns) ? data.columns : [],
+            records: (Array.isArray(data.rows) ? data.rows : []).map((r) => {
+                const obj = {};
+                (data.columns || []).forEach((c, i) => { obj[c] = Array.isArray(r) ? r[i] : null; });
+                return obj;
+            })
+        });
+        this.renderBreadcrumb();
+    }
+
     hide() {
         this.style.display = 'none';
     }

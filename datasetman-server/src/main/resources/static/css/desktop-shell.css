@@ -1242,3 +1242,114 @@ tr:hover td {
 body {
     padding-bottom: 40px;
 }
+
+/* ===== SQL 快捷查询（ribbon 可换行文本框，结果由 sql-result-panel 组件在工作区展示） ===== */
+.ribbon-sql-group {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ribbon-sql-buttons {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+}
+
+.ribbon-sql-label {
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #333;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    letter-spacing: 1px;
+}
+
+html.dark-mode .ribbon-sql-label {
+    color: #e0e0e0;
+}
+
+.ribbon-view-label {
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #555;
+    margin-right: 6px;
+}
+
+html.dark-mode .ribbon-view-label {
+    color: #bbb;
+}
+
+.ribbon-sql-label {
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #333;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    letter-spacing: 1px;
+    margin-left: 28px;
+    margin-right: 4px;
+}
+
+.ribbon-modality-select {
+    flex-shrink: 0;
+    height: 32px;
+    align-self: center;
+    padding: 0 6px;
+    border: 1px solid #e2e6ef;
+    border-radius: 4px;
+    font-size: 13px;
+    background: #fafbff;
+    color: #333;
+    outline: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+.ribbon-modality-select:focus {
+    border-color: #4c89ff;
+    background: #fff;
+}
+
+html.dark-mode .ribbon-modality-select {
+    background: #2a2a2a;
+    border-color: #404040;
+    color: #e0e0e0;
+}
+
+.ribbon-sql-textarea {
+    flex: 1 1 400px;
+    width: auto;
+    min-width: 320px;
+    max-width: 1200px;
+    min-height: 60px;
+    max-height: 140px;
+    align-self: center;
+    padding: 8px 12px;
+    border: 1px solid #e2e6ef;
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 1.5;
+    background: #fafbff;
+    resize: vertical;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    box-sizing: border-box;
+    outline: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+.ribbon-sql-textarea:focus {
+    border-color: #4c89ff;
+    background: #fff;
+}
+
+/* 暗黑模式 */
+html.dark-mode .ribbon-sql-textarea {
+    background: #2a2a2a;
+    border-color: #404040;
+    color: #e0e0e0;
+}
+
+html.dark-mode .ribbon-sql-textarea:focus {
+    background: #232323;
+}

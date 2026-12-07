@@ -188,7 +188,12 @@ document.addEventListener('DOMContentLoaded', function() {
     // 初始化时隐藏所有组件
     console.log('🏁 页面加载完成，初始化组件状态');
     hideAllComponents();
-    
+
+    // 登录后工作区默认展示“数据源管理”组件，避免进来一片空白
+    if (window.AppConfig && typeof window.AppConfig.isLoggedIn === 'function' && window.AppConfig.isLoggedIn()) {
+        showComponent('dataSourceList');
+    }
+
     // 将hideAllComponents暴露到全局作用域
     window.hideAllComponents = hideAllComponents;
     

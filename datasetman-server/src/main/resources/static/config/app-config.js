@@ -144,6 +144,7 @@ window.AppConfig = {
             versionUpdate: '/api/dataset/version/update',
             save: '/api/dataset/save',
             testsql: '/api/dataset/testsql',
+            querysql: '/api/dataset/querysql',
             metas: '/api/dataset/metas',
             delete: '/api/dataset/delete'
         },

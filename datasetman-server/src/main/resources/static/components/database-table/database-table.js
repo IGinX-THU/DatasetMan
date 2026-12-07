@@ -525,6 +525,36 @@ class DatabaseTable extends HTMLElement {
         this.setAttribute('show', '');
     }
 
+    /**
+     * SQL 快捷查询结果注入：直接渲染外部传入的结果集，
+     * 复用本组件现有的表头/表格/分页渲染（不发起查询请求）。
+     * @param {string} sql 执行的 SQL（作为表格标识展示）
+     * @param {{columns: string[], rows: any[][], truncated?: boolean}} data
+     */
+    showWithData(sql, data) {
+        console.log('显示 SQL 查询结果:', sql);
+        const columns = Array.isArray(data.columns) ? data.columns : [];
+        const rows = Array.isArray(data.rows) ? data.rows : [];
+
+        this.tableName = sql;
+        this.currentPage = 1;
+        this.filters = [];
+        this.sortField = '';
+        this.sortDirection = 'ASC';
+        this.totalCount = rows.length;
+        this.data = rows.map((r) => {
+            const obj = {};
+            columns.forEach((c, i) => { obj[c] = Array.isArray(r) ? r[i] : null; });
+            return obj;
+        });
+        this.availableFields = columns.slice();
+
+        this.updateTableHeader(columns);
+        this.renderTable();
+        this.updatePagination();
+        this.setAttribute('show', '');
+    }
+
     initPagination() {
         const pagination = this.shadowRoot.getElementById('pagination');
         if (pagination) {
