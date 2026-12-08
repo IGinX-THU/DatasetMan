@@ -63,26 +63,41 @@ public class DatasetService {
     public Object querySQL(String sql) {
         try {
             CommonUtil.validateSql(sql);
-            QueryDataSet queryDataSet = iginxSession.executeQuery(sql);
-            List<String> columns = queryDataSet.getColumnList();
-            List<List<Object>> rows = new ArrayList<>();
+            SessionExecuteSqlResult res = iginxSession.executeSql(sql);
+            String parseError = res.getParseErrorMsg();
+            if (parseError != null && !parseError.isEmpty()) {
+                return parseError;
+            }
+            List<String> paths = res.getPaths() != null ? res.getPaths() : new ArrayList<>();
+            List<List<Object>> valueRows = res.getValues() != null ? res.getValues() : new ArrayList<>();
+            long[] keys = res.getKeys();
+            boolean hasKey = keys != null && keys.length > 0;
+            List<String> columns = new ArrayList<>();
+            if (hasKey) {
+                columns.add("key");
+            }
+            columns.addAll(paths);
             final int maxRows = 1000;
-            boolean truncated = false;
-            while (queryDataSet.hasMore()) {
+            boolean truncated = valueRows.size() > maxRows;
+            List<List<Object>> rows = new ArrayList<>();
+            for (List<Object> row : valueRows) {
                 if (rows.size() >= maxRows) {
-                    truncated = true;
                     break;
                 }
-                Object[] row = queryDataSet.nextRow();
-                List<Object> values = new ArrayList<>(row.length);
+                List<Object> out = new ArrayList<>(row.size() + 1);
+                if (hasKey) {
+                    out.add(keys[rows.size()]);
+                }
                 for (Object v : row) {
                     if (v instanceof byte[]) {
-                        values.add(new String((byte[]) v, StandardCharsets.UTF_8));
+                        out.add(ConvertUtil.isValidUtf8((byte[]) v)
+                                ? ConvertUtil.bytesToString((byte[]) v)
+                                : ConvertUtil.bytesToBase64((byte[]) v));
                     } else {
-                        values.add(v);
+                        out.add(v);
                     }
                 }
-                rows.add(values);
+                rows.add(out);
             }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("columns", columns);
@@ -90,7 +105,8 @@ public class DatasetService {
             data.put("truncated", truncated);
             return data;
         } catch (Exception e) {
-            return e.getMessage();
+            String msg = e.getMessage();
+            return e.getClass().getName() + (msg == null ? "" : (": " + msg));
         }
     }
 

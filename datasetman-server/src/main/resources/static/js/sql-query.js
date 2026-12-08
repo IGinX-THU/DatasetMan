@@ -124,6 +124,11 @@
             }
         }
         activeResultComponentId = componentId;
+        // 标记工作区当前展示的是 SQL 查询数据；showComponent（左侧节点/菜单展示的唯一入口）
+        // 会将其清除，保证“左侧是左侧、SQL 是 SQL”两套状态互不干扰
+        if (window.sqlQueryState) {
+            window.sqlQueryState._sqlActive = true;
+        }
     }
 
     async function executeSQL() {
@@ -140,11 +145,8 @@
             sql = `SELECT * FROM ${path}`;
         }
 
-        // 与 SQL 脚本管理一致：快捷查询仅支持查询类 SQL
-        if (!/^(select|with)\b/i.test(sql)) {
-            showToast('快捷查询仅支持查询类 SQL（SELECT / WITH）', 'warning');
-            return;
-        }
+        // SQL 合法性校验与 SQL 脚本管理保持一致：统一由后端 CommonUtil.validateSql 负责
+        // （仅允许 SELECT/SHOW、拦截危险关键字），校验失败时后端以字符串返回错误信息，此处直接展示
 
         const mode = (document.getElementById('modalitySwitch') || {}).value || 'relational';
 
@@ -183,7 +185,6 @@
     document.addEventListener('DOMContentLoaded', () => {
         const input = document.getElementById('sqlQueryInput');
         const btn = document.getElementById('btn-sql-execute');
-        const modality = document.getElementById('modalitySwitch');
 
         if (btn) btn.addEventListener('click', executeSQL);
         if (input) {
@@ -195,20 +196,29 @@
                 }
             });
         }
-        // 联动：SQL 结果正在展示时，切换“数据视图”自动换用新视图组件重新渲染同一结果
-        if (modality) {
-            modality.addEventListener('change', () => {
-                if (!lastResult || !activeResultComponentId) return;
-                const el = document.getElementById(activeResultComponentId);
-                if (!isComponentVisible(el)) {
-                    // 用户已切到其他工作区视图，停止联动
-                    activeResultComponentId = null;
-                    return;
-                }
-                routeSqlResult(modality.value, lastResult.sql, lastResult.data);
-            });
-        }
+        // 视图切换联动由 main.js 统一编排（见 window.sqlQueryState）：
+        // SQL 结果正在展示时重路由本地结果、不调用接口；否则回退到左侧节点加载
     });
+
+    // 暴露 SQL 结果状态给 main.js：切换“数据视图”时区分当前展示的是 SQL 结果还是左侧节点数据。
+    // _sqlActive 由 routeSqlResult 置 true、由 showComponent 置 false——完全跟随“工作区最后一次
+    // 展示的是谁”，不再依赖 DOM 可见性推断，左侧节点与 SQL 数据互不覆盖。
+    window.sqlQueryState = {
+        _sqlActive: false,
+        // 工作区当前是否正在展示 SQL 查询结果
+        isResultActive: function () {
+            return this._sqlActive;
+        },
+        // 用指定视图重新渲染上一次 SQL 结果（纯本地路由，不发任何请求）
+        reroute: function (mode) {
+            if (!lastResult) return;
+            routeSqlResult(mode, lastResult.sql, lastResult.data);
+        },
+        // 工作区切换为非 SQL 内容（左侧节点/菜单组件）时由 main.js 调用
+        clear: function () {
+            this._sqlActive = false;
+        }
+    };
 
     console.log('🔎 SQL 快捷查询已加载');
 })();
