@@ -749,6 +749,10 @@ class DatabaseTable extends HTMLElement {
         const table = this.shadowRoot.querySelector('.data-table');
         const tableHead = table ? table.querySelector('thead tr') : null;
         if (tableHead) {
+            // 重置上次渲染遗留的固定像素宽度（enableTableNaturalWidth 会冻结宽度），
+            // 否则切换数据源后新列会被旧宽度撑住（如 SQL 结果的宽列间距残留到节点表格）
+            table.style.width = '';
+            table.style.minWidth = '';
             // 清空现有表头
             tableHead.innerHTML = '';
             
