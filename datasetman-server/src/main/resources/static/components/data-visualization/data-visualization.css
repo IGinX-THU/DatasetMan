@@ -662,3 +662,36 @@ tr:hover {
         font-size: 12px;
     }
 }
+
+
+/* ===== v12 桌面精致化：时序数据视图 ===== */
+.visualization-container { border: 1px solid #e3eaf3; box-shadow: 0 2px 10px rgba(24,40,70,.07); border-radius: 8px; }
+.visualization-header {
+  background: linear-gradient(180deg,#f7f9fd,#eef2f8) !important;
+  border-bottom: 1px solid #dfe6f0 !important;
+}
+.visualization-title { color: var(--v12-brand-d, #1e59c4) !important; font-weight: 700 !important; }
+.chart-section { border: 1px solid #e8edf5; border-radius: 6px; margin: 10px 14px; }
+.chart-title { color: #25314a; font-weight: 600; }
+.chart-control-select,
+.query-input,
+.query-select {
+  border: 1px solid #d3dce8 !important;
+  border-radius: 5px !important;
+  transition: border-color .14s ease, box-shadow .14s ease !important;
+}
+.chart-control-select:focus,
+.query-input:focus,
+.query-select:focus {
+  border-color: #2d6cdf !important;
+  box-shadow: 0 0 0 3px rgba(45,108,223,.13) !important;
+  outline: none !important;
+}
+.query-btn,
+.add-point-btn {
+  border-radius: 5px !important;
+  box-shadow: 0 1px 3px rgba(30,89,196,.18) !important;
+}
+.quick-time-btn.active { background: #2d6cdf !important; color: #fff !important; border-color: #1e59c4 !important; }
+.table-title { color: #25314a; font-weight: 600; }
+.table-wrapper { border: 1px solid #dfe6f0 !important; border-radius: 8px !important; }

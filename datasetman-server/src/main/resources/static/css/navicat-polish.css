@@ -1,0 +1,114 @@
+/* =====================================================================
+ * navicat-polish.css — Navicat Premium 17 桌面质感精修层
+ * ---------------------------------------------------------------------
+ * 目标：在已确认的布局（深蓝顶栏 + Ribbon + 左树 + 工作区 + 状态栏）之上，
+ *      把「面板 / 菜单 / 弹窗 / 列表」四类可见控件打磨成 Navicat 那种
+ *      紧凑、细边框、清晰分隔的桌面数据库工具质感。
+ *
+ * 严守历史禁令（违反过）：
+ *  1) 不动 SQL 组内部任何尺寸（数据视图下拉 / SQL 框 / 执行按钮）——不出现
+ *     .ribbon-sql-group 内部选择器。
+ *  2) 绝不设 .ribbon-group 的 display，隐藏入口保持隐藏。
+ *  3) 不统一图标、不 grayscale / mask / font-size:0（图标由 JS 一对一替换）。
+ *  4) 树 / 侧栏不加 width / max-height 过渡（会卡）；本文件零 transition 到布局属性。
+ *  5) 不新增任何虚构按钮 / 标签 / 搜索框 / 关闭窗口。
+ * ===================================================================== */
+
+:root {
+  --nv-line: #c9d2e0;
+  --nv-line-soft: #e3e9f1;
+  --nv-head-top: #fbfcfe;
+  --nv-head-bot: #eef2f8;
+  --nv-ink: #2b3648;
+  --nv-ink-2: #5b687c;
+  --nv-hover: #eaf2ff;
+}
+
+/* ---------------------------------------------------------------------
+ * A. 停靠面板：Navicat 导航/对象面板那种扁平标题条 + 硬边框
+ *    只改配色与边框，不改高度/布局/display，不影响折叠
+ * --------------------------------------------------------------------- */
+.sidebar-panel .sidebar-title,
+.sidebar-title,
+.workspace-title {
+  background: linear-gradient(180deg, var(--nv-head-top), var(--nv-head-bot)) !important;
+  border-bottom: 1px solid var(--nv-line) !important;
+  box-shadow: none !important;
+  color: var(--nv-ink) !important;
+  letter-spacing: .2px !important;
+}
+/* 工作区内容区：Navicat 对象窗格的浅灰底 + 细边框内框 */
+.workspace-content {
+  background: #f5f7fa !important;
+}
+
+/* ---------------------------------------------------------------------
+ * B. 下拉菜单：Navicat 原生菜单感
+ *    直角小圆角、细边框、克制阴影、项间分隔线、右侧快捷键留白
+ *    不改 display（隐藏项仍隐藏）、不碰 ::before 语义图标
+ * --------------------------------------------------------------------- */
+.dropdown-menu {
+  border: 1px solid #aeb9ca !important;
+  border-radius: 3px !important;
+  box-shadow: 0 4px 12px rgba(20,35,60,.16) !important;
+  padding: 3px 0 !important;
+  min-width: 208px;
+}
+.dropdown-menu > li {
+  min-height: 28px !important;
+  padding: 5px 34px 5px 34px !important;
+  font-size: 12.5px !important;
+  border-radius: 0 !important;
+}
+.dropdown-menu > li:hover {
+  background: var(--nv-hover) !important;
+  color: #1e59c4 !important;
+}
+/* 分组分隔线：Navicat 菜单按功能分段（纯装饰，不影响显示/隐藏） */
+.dropdown-menu > li#menu-register-heterogeneous-data-source,
+.dropdown-menu > li#permissionManagementMenuItem,
+.dropdown-menu > li#menu-clear-workspace,
+.dropdown-menu > li#menu-about {
+  box-shadow: inset 0 1px 0 #eceff4 !important;
+}
+/* 子菜单展开面板 */
+.dropdown-menu .submenu {
+  border: 1px solid #aeb9ca !important;
+  border-radius: 3px !important;
+  box-shadow: 0 4px 12px rgba(20,35,60,.16) !important;
+}
+
+/* ---------------------------------------------------------------------
+ * C. 状态栏：Navicat 分段信息条（图标 + 文本贴合，细分隔）
+ * --------------------------------------------------------------------- */
+.bottom-sidebar-tabs {
+  box-shadow: none !important;
+}
+.bottom-sidebar-spacer {
+  letter-spacing: .3px !important;
+  font-size: 12px !important;
+}
+
+/* ---------------------------------------------------------------------
+ * D. 主文档层可见表格：Navicat 数据网格
+ *    细网格线、紧凑行、表头硬边框、hover 单行高亮
+ *    （Shadow 组件内部的表格在 base-components.css 侧统一处理）
+ * --------------------------------------------------------------------- */
+table.data-table,
+table.table {
+  border: 1px solid var(--nv-line) !important;
+}
+table th {
+  background: linear-gradient(180deg, #fbfcfe, #eef2f8) !important;
+  border: 1px solid var(--nv-line) !important;
+  color: var(--nv-ink) !important;
+  padding: 6px 8px !important;
+  font-size: 12px !important;
+}
+table td {
+  border: 1px solid var(--nv-line-soft) !important;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+  color: #3b4658 !important;
+}
+table tbody tr:hover { background: #eaf2ff !important; }

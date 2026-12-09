@@ -440,3 +440,13 @@
 .stl-stats {
     margin-bottom: 8px;
 }
+
+
+/* ===== v12 桌面精致化：文件数据视图 ===== */
+:host { font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+.file-toolbar { border-bottom: 1px solid #dfe6f0 !important; box-shadow: 0 1px 4px rgba(24,40,70,.06) !important; }
+.breadcrumb-item { color: #1e59c4 !important; }
+.toolbar-btn { border-radius: 5px !important; box-shadow: 0 1px 3px rgba(24,40,70,.12) !important; }
+.file-item { border: 1px solid #e3eaf3 !important; border-radius: 8px !important; transition: border-color .14s, box-shadow .14s !important; }
+.file-item:hover { border-color: #2d6cdf !important; box-shadow: 0 4px 14px rgba(45,108,223,.14) !important; }
+.file-content { background: #f7f9fc; }

@@ -15,11 +15,11 @@ class ChangePassword extends HTMLElement {
         this.bindEvents();
         this.hide(); // 默认隐藏
         
-        // 绑定用户头像点击事件
+        // 绑定「用户头像 + 用户名」整体点击事件（修改密码）
         setTimeout(() => {
-            const userAvatar = document.querySelector('.user-avatar-icon');
-            if (userAvatar) {
-                userAvatar.addEventListener('click', () => {
+            const userIdentity = document.getElementById('userIdentity');
+            if (userIdentity) {
+                userIdentity.addEventListener('click', () => {
                     this.show();
                 });
             }

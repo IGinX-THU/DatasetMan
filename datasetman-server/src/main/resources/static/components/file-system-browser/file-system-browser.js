@@ -1,6 +1,7 @@
 class FileSystemBrowser extends HTMLElement {
     constructor() {
         super();
+        this.attachShadow({ mode: 'open' });
         this.currentPath = '';
         this.currentImageUrl = null;
         this.currentFileName = null;
@@ -53,7 +54,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     connectedCallback() {
-        this.innerHTML = `
+        this.shadowRoot.innerHTML = `
             <link rel="stylesheet" href="/components/file-system-browser/file-system-browser.css">
             <div class="file-browser">
                 <div class="file-toolbar">
@@ -147,10 +148,10 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     initEventListeners() {
-        const refreshBtn = this.querySelector('#refreshBtn');
-        const downloadBtn = this.querySelector('#downloadBtn');
-        const modalClose = this.querySelector('#modalClose');
-        const modalMask = this.querySelector('#modalMask');
+        const refreshBtn = this.shadowRoot.querySelector('#refreshBtn');
+        const downloadBtn = this.shadowRoot.querySelector('#downloadBtn');
+        const modalClose = this.shadowRoot.querySelector('#modalClose');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
 
         if (refreshBtn) {
             refreshBtn.addEventListener('click', () => this.loadFiles());
@@ -202,7 +203,7 @@ class FileSystemBrowser extends HTMLElement {
         console.log('加载文件系统数据:', this.currentPath);
 
         // 显示loading
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (fileGrid) {
             fileGrid.innerHTML = '<div class="loading">加载中...</div>';
         }
@@ -218,7 +219,7 @@ class FileSystemBrowser extends HTMLElement {
             setTimeout(() => {
                 this.renderBinaryPreview(blob, this.currentPath).catch(error => {
                     console.error('文件预览失败:', error);
-                    const fileGrid = this.querySelector('#fileGrid');
+                    const fileGrid = this.shadowRoot.querySelector('#fileGrid');
                     if (fileGrid) {
                         fileGrid.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">文件预览失败: ' + error.message + '</div>';
                     }
@@ -226,7 +227,7 @@ class FileSystemBrowser extends HTMLElement {
             }, 0);
         } catch (error) {
             console.error('查询文件数据失败:', error);
-            const fileGrid = this.querySelector('#fileGrid');
+            const fileGrid = this.shadowRoot.querySelector('#fileGrid');
             if (fileGrid) {
                 fileGrid.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">网络错误，无法查询数据</div>';
             }
@@ -236,7 +237,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     async renderBinaryPreview(blob, filePath) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         // 清理之前的video.js播放器与three.js场景
@@ -384,7 +385,7 @@ class FileSystemBrowser extends HTMLElement {
                         errorDisplay: true
                     });
                     
-                    const errorDiv = document.getElementById('videoError');
+                    const errorDiv = this.shadowRoot.getElementById('videoError');
                     
                     // video.js错误处理
                     player.on('error', () => {
@@ -640,7 +641,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderQueryResult(data) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         const { header, records } = data;
@@ -789,7 +790,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderAudioPreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -840,7 +841,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderTextPreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -876,7 +877,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderDocumentPreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -956,7 +957,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderPdfPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         fileGrid.classList.add('has-preview');
@@ -1084,7 +1085,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderDocxPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         fileGrid.classList.add('has-preview');
@@ -1163,7 +1164,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderXlsxPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         fileGrid.classList.add('has-preview');
@@ -1262,7 +1263,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderPptxPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         fileGrid.classList.add('has-preview');
@@ -1364,7 +1365,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderDownloadPreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -1416,7 +1417,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderVideoPreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -1503,7 +1504,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderImagePreview(binaryData, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         try {
@@ -1898,7 +1899,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderDxfPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         let text;
@@ -1990,7 +1991,7 @@ class FileSystemBrowser extends HTMLElement {
      * 调用后端 /api/data/fs/meta 用 jhdf 解析 HDF5 结构树，失败降级为通用二进制卡片
      */
     renderPmdbPreview(uint8Array, fileName, sourcePath) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         this.prepareBinaryDownload(uint8Array, fileName);
@@ -2104,7 +2105,7 @@ class FileSystemBrowser extends HTMLElement {
      * 通用二进制 CAD 文件卡片（NX .prt 等）：签名 + 字符串 + hex + 下载
      */
     renderCadBinaryPreview(uint8Array, fileName, fileExtension) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         this.prepareBinaryDownload(uint8Array, fileName);
@@ -2158,7 +2159,7 @@ class FileSystemBrowser extends HTMLElement {
      * STL 预览：解析三角形/包围盒统计，three.js 3D 渲染（可旋转缩放）
      */
     renderStlPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         this.prepareBinaryDownload(uint8Array, fileName);
@@ -2380,7 +2381,7 @@ class FileSystemBrowser extends HTMLElement {
      * Fluent .msh 网格文件预览：解析段头统计（维度/节点/cell/face/zone）
      */
     renderMshPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         this.prepareBinaryDownload(uint8Array, fileName);
@@ -2470,7 +2471,7 @@ class FileSystemBrowser extends HTMLElement {
      * STEP / IGES 文本格式预览：解析文件头元数据
      */
     renderCadTextPreview(uint8Array, fileName, fileExtension) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         this.prepareBinaryDownload(uint8Array, fileName);
@@ -2654,7 +2655,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderCsvPreview(uint8Array, fileName) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         let text;
@@ -2794,7 +2795,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderFiles(files) {
-        const fileGrid = this.querySelector('#fileGrid');
+        const fileGrid = this.shadowRoot.querySelector('#fileGrid');
         if (!fileGrid) return;
 
         fileGrid.innerHTML = files.map(file => `
@@ -2821,7 +2822,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     renderBreadcrumb() {
-        const breadcrumb = this.querySelector('#breadcrumb');
+        const breadcrumb = this.shadowRoot.querySelector('#breadcrumb');
         if (!breadcrumb) return;
 
         breadcrumb.innerHTML = `<span class="breadcrumb-item">${this.currentPath}</span>`;
@@ -2845,10 +2846,10 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     showModal(title, content, buttons = []) {
-        const modalMask = this.querySelector('#modalMask');
-        const modalTitle = this.querySelector('#modalTitle');
-        const modalBody = this.querySelector('#modalBody');
-        const modalFooter = this.querySelector('#modalFooter');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
+        const modalTitle = this.shadowRoot.querySelector('#modalTitle');
+        const modalBody = this.shadowRoot.querySelector('#modalBody');
+        const modalFooter = this.shadowRoot.querySelector('#modalFooter');
 
         if (!modalMask || !modalTitle || !modalBody || !modalFooter) return;
 
@@ -2873,7 +2874,7 @@ class FileSystemBrowser extends HTMLElement {
     }
 
     hideModal() {
-        const modalMask = this.querySelector('#modalMask');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
         if (modalMask) {
             modalMask.hidden = true;
         }

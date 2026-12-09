@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="./css/icons.css">
     <link rel="stylesheet" href="./css/main.css">
     <link rel="stylesheet" href="./css/desktop-shell.css">
+    <link rel="stylesheet" href="./css/interaction.css">
+    <link rel="stylesheet" href="./css/navicat-polish.css">
     <script>
         // 页面加载前立即检查登录状态，避免先显示index.html再跳转
         (function() {
@@ -249,9 +251,11 @@
             </span>
     </div>
     <div class="user-bar">
-        <span class="username" id="username">LUDNS</span>
-        <i class="top-icon user-avatar-icon" title="修改密码"></i>
         <i class="top-icon theme-icon" id="themeToggle" title="切换主题"></i>
+        <span class="user-identity" id="userIdentity" title="修改密码">
+            <i class="top-icon user-avatar-icon"></i>
+            <span class="username" id="username">LUDNS</span>
+        </span>
 <!--        <i class="top-icon setting-icon" title="设置"></i>-->
         <i class="top-icon logout-icon" id="logoutBtn" title="登出"></i>
     </div>
@@ -526,6 +530,7 @@
 <script src="./lib/jszip/jszip.min.js"></script>
 <script src="./lib/docx-preview/docx-preview.min.js"></script>
 <script src="./js/desktop-shell.js"></script>
+<script src="./js/interaction.js"></script>
 <script src="./js/sql-query.js"></script>
 <script src="./js/main.js"></script>
 

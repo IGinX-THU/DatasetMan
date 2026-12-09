@@ -1,11 +1,12 @@
 class SemiStructuredViewer extends HTMLElement {
     constructor() {
         super();
+        this.attachShadow({ mode: 'open' });
         this.currentPath = '';
     }
 
     connectedCallback() {
-        this.innerHTML = `
+        this.shadowRoot.innerHTML = `
             <link rel="stylesheet" href="/components/semi-structured-viewer/semi-structured-viewer.css">
             <div class="semi-structured-viewer">
                 <div class="ss-toolbar">
@@ -36,10 +37,10 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     initEventListeners() {
-        const refreshBtn = this.querySelector('#refreshBtn');
-        const copyBtn = this.querySelector('#copyBtn');
-        const modalClose = this.querySelector('#modalClose');
-        const modalMask = this.querySelector('#modalMask');
+        const refreshBtn = this.shadowRoot.querySelector('#refreshBtn');
+        const copyBtn = this.shadowRoot.querySelector('#copyBtn');
+        const modalClose = this.shadowRoot.querySelector('#modalClose');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
 
         if (refreshBtn) {
             refreshBtn.addEventListener('click', () => this.loadDocuments());
@@ -120,7 +121,7 @@ class SemiStructuredViewer extends HTMLElement {
         
         // 调用API获取文档数据，使用所有子节点路径
         if (!this.childPaths || this.childPaths.length === 0) {
-            const ssList = this.querySelector('#ssList');
+            const ssList = this.shadowRoot.querySelector('#ssList');
             if (ssList) {
                 ssList.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">暂无子节点</div>';
             }
@@ -137,14 +138,14 @@ class SemiStructuredViewer extends HTMLElement {
                 this.renderQueryResult(result.data);
             } else {
                 console.error('查询失败:', result.message);
-                const ssList = this.querySelector('#ssList');
+                const ssList = this.shadowRoot.querySelector('#ssList');
                 if (ssList) {
                     ssList.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">查询失败: ' + (result.message || '未知错误') + '</div>';
                 }
             }
         } catch (error) {
             console.error('查询文档数据失败:', error);
-            const ssList = this.querySelector('#ssList');
+            const ssList = this.shadowRoot.querySelector('#ssList');
             if (ssList) {
                 ssList.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">网络错误，无法查询数据</div>';
             }
@@ -183,7 +184,7 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     renderQueryResult(data) {
-        const ssList = this.querySelector('#ssList');
+        const ssList = this.shadowRoot.querySelector('#ssList');
         if (!ssList) return;
 
         const { header, records } = data;
@@ -303,13 +304,13 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     initToggleListeners() {
-        const toggles = this.querySelectorAll('.json-toggle');
+        const toggles = this.shadowRoot.querySelectorAll('.json-toggle');
         toggles.forEach(toggle => {
             toggle.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const targetId = toggle.getAttribute('data-target');
-                const children = this.querySelector(`#${targetId}`);
-                const preview = this.querySelector(`#${targetId}-preview`);
+                const children = this.shadowRoot.querySelector(`#${targetId}`);
+                const preview = this.shadowRoot.querySelector(`#${targetId}-preview`);
 
                 if (children && preview) {
                     if (toggle.classList.contains('expanded')) {
@@ -329,7 +330,7 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     renderDocuments(documents) {
-        const ssList = this.querySelector('#ssList');
+        const ssList = this.shadowRoot.querySelector('#ssList');
         if (!ssList) return;
 
         // 只取第一个文档
@@ -393,7 +394,7 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     renderBreadcrumb() {
-        const breadcrumb = this.querySelector('#breadcrumb');
+        const breadcrumb = this.shadowRoot.querySelector('#breadcrumb');
         if (!breadcrumb) return;
 
         const parts = this.currentPath.split('.');
@@ -409,10 +410,10 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     showModal(title, content, buttons = []) {
-        const modalMask = this.querySelector('#modalMask');
-        const modalTitle = this.querySelector('#modalTitle');
-        const modalBody = this.querySelector('#modalBody');
-        const modalFooter = this.querySelector('#modalFooter');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
+        const modalTitle = this.shadowRoot.querySelector('#modalTitle');
+        const modalBody = this.shadowRoot.querySelector('#modalBody');
+        const modalFooter = this.shadowRoot.querySelector('#modalFooter');
 
         if (!modalMask || !modalTitle || !modalBody || !modalFooter) return;
 
@@ -437,7 +438,7 @@ class SemiStructuredViewer extends HTMLElement {
     }
 
     hideModal() {
-        const modalMask = this.querySelector('#modalMask');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
         if (modalMask) {
             modalMask.hidden = true;
         }

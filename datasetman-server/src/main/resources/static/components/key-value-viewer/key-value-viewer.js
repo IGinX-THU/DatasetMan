@@ -1,11 +1,12 @@
 class KeyValueViewer extends HTMLElement {
     constructor() {
         super();
+        this.attachShadow({ mode: 'open' });
         this.currentPath = '';
     }
 
     connectedCallback() {
-        this.innerHTML = `
+        this.shadowRoot.innerHTML = `
             <link rel="stylesheet" href="/components/key-value-viewer/key-value-viewer.css">
             <div class="key-value-viewer">
                 <div class="kv-toolbar">
@@ -35,9 +36,9 @@ class KeyValueViewer extends HTMLElement {
     }
 
     initEventListeners() {
-        const refreshBtn = this.querySelector('#refreshBtn');
-        const modalClose = this.querySelector('#modalClose');
-        const modalMask = this.querySelector('#modalMask');
+        const refreshBtn = this.shadowRoot.querySelector('#refreshBtn');
+        const modalClose = this.shadowRoot.querySelector('#modalClose');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
 
         if (refreshBtn) {
             refreshBtn.addEventListener('click', () => this.loadKeys());
@@ -103,14 +104,14 @@ class KeyValueViewer extends HTMLElement {
                 this.renderQueryResult(result.data);
             } else {
                 console.error('查询失败:', result.message);
-                const kvTree = this.querySelector('#kvTree');
+                const kvTree = this.shadowRoot.querySelector('#kvTree');
                 if (kvTree) {
                     kvTree.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">查询失败: ' + (result.message || '未知错误') + '</div>';
                 }
             }
         } catch (error) {
             console.error('查询键值对数据失败:', error);
-            const kvTree = this.querySelector('#kvTree');
+            const kvTree = this.shadowRoot.querySelector('#kvTree');
             if (kvTree) {
                 kvTree.innerHTML = '<div style="padding: 20px; text-align: center; color: #999;">网络错误，无法查询数据</div>';
             }
@@ -120,7 +121,7 @@ class KeyValueViewer extends HTMLElement {
     }
 
     renderQueryResult(data) {
-        const kvTree = this.querySelector('#kvTree');
+        const kvTree = this.shadowRoot.querySelector('#kvTree');
         if (!kvTree) return;
 
         const { header, records } = data;
@@ -209,7 +210,7 @@ class KeyValueViewer extends HTMLElement {
     }
 
     renderKeys(keys) {
-        const kvTree = this.querySelector('#kvTree');
+        const kvTree = this.shadowRoot.querySelector('#kvTree');
         if (!kvTree) return;
 
         kvTree.innerHTML = keys.map(kv => `
@@ -298,7 +299,7 @@ class KeyValueViewer extends HTMLElement {
     }
 
     renderBreadcrumb() {
-        const breadcrumb = this.querySelector('#breadcrumb');
+        const breadcrumb = this.shadowRoot.querySelector('#breadcrumb');
         if (!breadcrumb) return;
 
         const parts = this.currentPath.split('.');
@@ -314,10 +315,10 @@ class KeyValueViewer extends HTMLElement {
     }
 
     showModal(title, content, buttons = []) {
-        const modalMask = this.querySelector('#modalMask');
-        const modalTitle = this.querySelector('#modalTitle');
-        const modalBody = this.querySelector('#modalBody');
-        const modalFooter = this.querySelector('#modalFooter');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
+        const modalTitle = this.shadowRoot.querySelector('#modalTitle');
+        const modalBody = this.shadowRoot.querySelector('#modalBody');
+        const modalFooter = this.shadowRoot.querySelector('#modalFooter');
 
         if (!modalMask || !modalTitle || !modalBody || !modalFooter) return;
 
@@ -342,7 +343,7 @@ class KeyValueViewer extends HTMLElement {
     }
 
     hideModal() {
-        const modalMask = this.querySelector('#modalMask');
+        const modalMask = this.shadowRoot.querySelector('#modalMask');
         if (modalMask) {
             modalMask.hidden = true;
         }

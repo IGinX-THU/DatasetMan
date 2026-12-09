@@ -275,3 +275,13 @@
         opacity: 0;
     }
 }
+
+
+/* ===== v12 桌面精致化：键值数据视图 ===== */
+:host { font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+.kv-toolbar { border-bottom: 1px solid #dfe6f0 !important; box-shadow: 0 1px 4px rgba(24,40,70,.06) !important; }
+.breadcrumb-item { color: #1e59c4 !important; }
+.kv-item { border: 1px solid #e3eaf3 !important; border-radius: 8px !important; box-shadow: 0 1px 4px rgba(24,40,70,.05) !important; }
+.kv-item:hover { border-color: #2d6cdf !important; box-shadow: 0 4px 14px rgba(45,108,223,.16) !important; }
+.kv-key { color: #25314a !important; }
+.toolbar-btn { border-radius: 5px !important; box-shadow: 0 1px 3px rgba(24,40,70,.12) !important; }

@@ -65,3 +65,53 @@
 .action-btn:active {
     transform: scale(0.95);
 }
+
+
+/* NAVICAT_POLISH_BEGIN — Navicat 17 桌面质感（弹窗/按钮/表格/分页） */
+/* 弹窗：直角小圆角 + 细边框 + 扁平标题条，去掉圆角卡片感 */
+.modal-overlay, :host { --nv-line: #aeb9ca; }
+.modal, .register-container, .change-password-container, .dialog-container {
+  border-radius: 4px !important;
+  border: 1px solid var(--nv-line) !important;
+  box-shadow: 0 8px 24px rgba(20,35,60,.22) !important;
+}
+.modal-header, .register-header, .change-password-header, .dialog-header {
+  background: linear-gradient(180deg,#fbfcfe,#eef2f8) !important;
+  border-bottom: 1px solid var(--nv-line) !important;
+  padding: 10px 16px !important;
+}
+.modal-title, .register-title, .change-password-title, .dialog-title {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #2b3648 !important;
+}
+.modal-footer, .register-footer, .change-password-footer, .dialog-footer {
+  background: #f5f7fa !important;
+  border-top: 1px solid var(--nv-line) !important;
+  padding: 10px 16px !important;
+}
+/* 按钮：Navicat 扁平方角，弱化大圆角彩色磁贴 */
+.btn, .toolbar-btn, .page-btn, .action-btn {
+  border-radius: 3px !important;
+}
+/* 数据网格：细边框 + 紧凑行 + 硬表头，像 Navicat 结果网格 */
+.data-table, .table {
+  border: 1px solid #c9d2e0 !important;
+}
+.data-table th, .table th {
+  background: linear-gradient(180deg,#fbfcfe,#eef2f8) !important;
+  border: 1px solid #c9d2e0 !important;
+  color: #2b3648 !important;
+  padding: 6px 8px !important;
+  font-size: 12px !important;
+}
+.data-table td, .table td {
+  border: 1px solid #e3e9f1 !important;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+.table-wrapper {
+  border: 1px solid #c9d2e0 !important;
+  border-radius: 3px !important;
+}
+/* NAVICAT_POLISH_END */

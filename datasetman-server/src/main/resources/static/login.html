@@ -5,125 +5,121 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>航空发动机设计异构信息实时集成与查询中间件系统 - 登录</title>
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { height: 100%; }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Microsoft YaHei', sans-serif;
             min-height: 100vh;
             display: flex;
             align-items: center;
-            justify-content: center;
+            justify-content: center;   /* 登录框居中 */
+            background:
+                radial-gradient(circle at 50% 42%, rgba(58,122,226,.20), transparent 55%),
+                linear-gradient(135deg, #223a5e 0%, #172a45 100%);
+            position: relative;
+            overflow: hidden;
+        }
+        /* 整屏抽象数据网络背景装饰（低透明、不拦截点击） */
+        body::before {
+            content: "";
+            position: absolute; inset: 0;
+            background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%201200%20800%27%3E%0A%3Cdefs%3E%0A%20%20%3CradialGradient%20id%3D%27g%27%20cx%3D%2750%2525%27%20cy%3D%2750%2525%27%20r%3D%2755%2525%27%3E%0A%20%20%20%20%3Cstop%20offset%3D%270%27%20stop-color%3D%27%235aa0ff%27%20stop-opacity%3D%27.22%27%2F%3E%0A%20%20%20%20%3Cstop%20offset%3D%271%27%20stop-color%3D%27%235aa0ff%27%20stop-opacity%3D%270%27%2F%3E%0A%20%20%3C%2FradialGradient%3E%0A%20%20%3ClinearGradient%20id%3D%27ln%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%0A%20%20%20%20%3Cstop%20offset%3D%270%27%20stop-color%3D%27%237fb4ff%27%20stop-opacity%3D%27.5%27%2F%3E%0A%20%20%20%20%3Cstop%20offset%3D%271%27%20stop-color%3D%27%237fb4ff%27%20stop-opacity%3D%27.06%27%2F%3E%0A%20%20%3C%2FlinearGradient%3E%0A%3C%2Fdefs%3E%0A%3Ccircle%20cx%3D%27600%27%20cy%3D%27400%27%20r%3D%27420%27%20fill%3D%27url%28%23g%29%27%2F%3E%0A%3Cg%20fill%3D%27none%27%20stroke%3D%27url%28%23ln%29%27%20stroke-width%3D%271.2%27%3E%0A%20%20%3Cpath%20d%3D%27M600%20400%20L300%20210%20M600%20400%20L900%20190%20M600%20400%20L960%20470%20M600%20400%20L300%20560%20M600%20400%20L600%20110%20M600%20400%20L180%20400%20M600%20400%20L1020%20400%20M600%20400%20L440%20660%20M600%20400%20L800%20650%27%2F%3E%0A%20%20%3Cpath%20d%3D%27M300%20210%20L600%20110%20L900%20190%20M300%20560%20L440%20660%20L800%20650%20L960%20470%20M180%20400%20L300%20210%20M1020%20400%20L960%20470%27%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%27%239cc6ff%27%20fill-opacity%3D%27.75%27%3E%0A%20%20%3Ccircle%20cx%3D%27600%27%20cy%3D%27400%27%20r%3D%2710%27%2F%3E%0A%20%20%3Ccircle%20cx%3D%27300%27%20cy%3D%27210%27%20r%3D%275%27%2F%3E%3Ccircle%20cx%3D%27900%27%20cy%3D%27190%27%20r%3D%275%27%2F%3E%0A%20%20%3Ccircle%20cx%3D%27960%27%20cy%3D%27470%27%20r%3D%275%27%2F%3E%3Ccircle%20cx%3D%27300%27%20cy%3D%27560%27%20r%3D%275%27%2F%3E%0A%20%20%3Ccircle%20cx%3D%27600%27%20cy%3D%27110%27%20r%3D%275%27%2F%3E%3Ccircle%20cx%3D%27180%27%20cy%3D%27400%27%20r%3D%275%27%2F%3E%3Ccircle%20cx%3D%271020%27%20cy%3D%27400%27%20r%3D%275%27%2F%3E%0A%20%20%3Ccircle%20cx%3D%27440%27%20cy%3D%27660%27%20r%3D%275%27%2F%3E%3Ccircle%20cx%3D%27800%27%20cy%3D%27650%27%20r%3D%275%27%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%27none%27%20stroke%3D%27%237fb4ff%27%20stroke-opacity%3D%27.2%27%3E%0A%20%20%3Ccircle%20cx%3D%27600%27%20cy%3D%27400%27%20r%3D%27150%27%2F%3E%3Ccircle%20cx%3D%27600%27%20cy%3D%27400%27%20r%3D%27270%27%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E");
+            background-size: cover; background-repeat: no-repeat; background-position: center;
+            opacity: .55;
+            pointer-events: none;
+        }
+        /* 细网格纹理 */
+        body::after {
+            content: "";
+            position: absolute; inset: 0;
+            background-image:
+                linear-gradient(rgba(255,255,255,.028) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255,255,255,.028) 1px, transparent 1px);
+            background-size: 38px 38px;
+            pointer-events: none;
         }
 
         .login-container {
-            background: white;
-            padding: 2rem;
+            position: relative; z-index: 2;
+            background: #fff;
+            padding: 2.5rem 2.4rem 2.1rem;
             border-radius: 10px;
-            box-shadow: 0 15px 35px rgba(0, 0, 0, 0.1);
+            box-shadow: 0 24px 60px rgba(8,18,38,.46), 0 2px 8px rgba(8,18,38,.2);
             width: 100%;
-            max-width: 420px;
+            max-width: 400px;
+            overflow: hidden;
         }
-
-        .login-header {
-            text-align: center;
-            margin-bottom: 2rem;
+        .login-container::before {
+            content: "";
+            position: absolute; top: 0; left: 0; right: 0; height: 4px;
+            background: linear-gradient(90deg, #3a7ae2, #1e59c4);
         }
-
+        .login-header { text-align: center; margin-bottom: 1.8rem; position: relative; }
+        .login-header::before {
+            content: "";
+            display: block; width: 46px; height: 46px; margin: 0 auto 14px;
+            border-radius: 11px;
+            background: linear-gradient(135deg, #3a7ae2, #1e59c4);
+            box-shadow: 0 5px 12px rgba(45,108,223,.32);
+            position: relative;
+        }
+        .login-header::after {
+            content: "";
+            display: block; position: absolute;
+            top: 15px; left: 50%; transform: translateX(-50%);
+            width: 16px; height: 16px;
+            border: 2px solid rgba(255,255,255,.95);
+            border-radius: 3px; box-sizing: border-box;
+        }
         .login-header h1 {
-            color: #333;
-            font-size: 1.8rem;
-            margin-bottom: 0.5rem;
+            color: #1b2b45; font-size: 1.12rem; line-height: 1.5;
+            margin-bottom: 6px; font-weight: 700; letter-spacing: .2px;
         }
+        .login-header p { color: #9aa8bd; font-size: .84rem; }
 
-        .login-header p {
-            color: #666;
-            font-size: 0.9rem;
-        }
-
-        .form-group {
-            margin-bottom: 1.5rem;
-        }
-
+        .form-group { margin-bottom: 1.2rem; position: relative; }
         .form-group label {
-            display: block;
-            margin-bottom: 0.5rem;
-            color: #555;
-            font-weight: 500;
+            display: block; margin-bottom: .5rem;
+            color: #55657f; font-weight: 600; font-size: .86rem;
         }
-
         .form-group input {
-            width: 100%;
-            padding: 0.75rem;
-            border: 2px solid #e1e5e9;
-            border-radius: 5px;
-            font-size: 1rem;
-            transition: border-color 0.3s ease;
+            width: 100%; padding: .75rem .8rem .75rem 2.35rem;
+            border: 1px solid #dfe5ee; border-radius: 5px;
+            font-size: .95rem; color: #25314a; background-color: #fafbfd;
+            transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
         }
-
         .form-group input:focus {
-            outline: none;
-            border-color: #667eea;
+            outline: none; border-color: #2d6cdf; background: #fff;
+            box-shadow: 0 0 0 3px rgba(45,108,223,.13);
         }
+        .form-group:nth-of-type(1) input { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2016%2016%27%3E%3Cpath%20fill%3D%27%25237a8ba3%27%20d%3D%27M8%208a3%203%200%201%200%200-6%203%203%200%200%200%200%206zm2-3a2%202%200%201%201-4%200%202%202%200%200%201%204%200zm4%208c0%201-1%201-1%201H3s-1%200-1-1%201-4%206-4%206%203%206%204z%27%2F%3E%3C%2Fsvg%3E"); background-repeat: no-repeat; background-position: 12px center; background-size: 16px 16px; }
+        .form-group:nth-of-type(2) input { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2016%2016%27%3E%3Cpath%20fill%3D%27%25237a8ba3%27%20d%3D%27M4%206V4a4%204%200%200%201%208%200v2h1a1%201%200%200%201%201%201v7a1%201%200%200%201-1%201H3a1%201%200%200%201-1-1V7a1%201%200%200%201%201-1h1zm2%200h4V4a2%202%200%200%200-4%200v2z%27%2F%3E%3C%2Fsvg%3E"); background-repeat: no-repeat; background-position: 12px center; background-size: 16px 16px; }
 
         .login-btn {
-            width: 100%;
-            padding: 0.75rem;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border: none;
-            border-radius: 5px;
-            font-size: 1rem;
-            font-weight: 500;
-            cursor: pointer;
-            transition: transform 0.2s ease;
+            width: 100%; padding: .82rem; margin-top: .5rem;
+            background: linear-gradient(180deg, #2d6cdf, #1e59c4);
+            color: #fff; border: none; border-radius: 5px;
+            font-size: 1rem; font-weight: 600; letter-spacing: 2px;
+            cursor: pointer; box-shadow: 0 4px 12px rgba(30,89,196,.28);
+            transition: filter .18s ease, box-shadow .18s ease, transform .12s ease;
         }
-
-        .login-btn:hover {
-            transform: translateY(-2px);
-        }
-
-        .login-btn:disabled {
-            opacity: 0.6;
-            cursor: not-allowed;
-            transform: none;
-        }
+        .login-btn:hover { filter: brightness(1.06); box-shadow: 0 6px 16px rgba(30,89,196,.36); }
+        .login-btn:active { transform: translateY(1px); }
+        .login-btn:disabled { opacity: .6; cursor: not-allowed; transform: none; box-shadow: none; }
 
         .error-message {
-            background: #fee;
-            color: #c33;
-            padding: 0.75rem;
-            border-radius: 5px;
-            margin-bottom: 1rem;
-            border: 1px solid #fcc;
-            display: none;
+            background: #fff3f3; color: #c0392b; padding: .7rem .8rem;
+            border-radius: 5px; margin-bottom: 1rem; border: 1px solid #f3c7c4;
+            font-size: .86rem; display: none;
         }
-
-        .loading {
-            display: none;
-            text-align: center;
-            margin-top: 1rem;
-        }
-
+        .loading { display: none; text-align: center; margin-top: 1rem; color: #55657f; font-size: .86rem; }
         .spinner {
-            border: 2px solid #f3f3f3;
-            border-top: 2px solid #667eea;
-            border-radius: 50%;
-            width: 20px;
-            height: 20px;
-            animation: spin 1s linear infinite;
-            display: inline-block;
-            margin-right: 0.5rem;
+            border: 2px solid #e4ebf7; border-top: 2px solid #2d6cdf;
+            border-radius: 50%; width: 18px; height: 18px;
+            animation: spin 1s linear infinite; display: inline-block;
+            margin-right: .5rem; vertical-align: middle;
         }
-
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
     </style>
 </head>
 <body>
