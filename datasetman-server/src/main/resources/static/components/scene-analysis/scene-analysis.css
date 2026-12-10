@@ -201,3 +201,16 @@
 .scene-analysis .data-table tr:hover {
     background: #f8fafc;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .scene-analysis .sa-chip { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-chip-loading { color: #8f99ab !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-summary { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-modal { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-modal-close { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-share-item code { background: #16171b !important; }
+:host-context(html.dark-mode) .scene-analysis .sa-btn { background: #232327 !important; }
+:host-context(html.dark-mode) .scene-analysis .data-table th { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .scene-analysis .data-table td { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .scene-analysis .data-table tr:hover { background: #23242a !important; }
+/* DARK_MODE_SWEEP_END */

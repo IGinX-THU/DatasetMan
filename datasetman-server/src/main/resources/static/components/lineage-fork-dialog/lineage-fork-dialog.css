@@ -260,3 +260,15 @@
     opacity: 0.55;
     cursor: not-allowed;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .fork-dialog { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .fork-notice { background: #16171b !important; color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .fork-step-head { background: #16171b !important; }
+:host-context(html.dark-mode) .fork-step-version { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .fork-task-list { background: #16171b !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .fork-progress-step { background: #16171b !important; }
+:host-context(html.dark-mode) .fork-progress-status { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .fork-dialog-footer { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .fork-btn { background: #232327 !important; }
+/* DARK_MODE_SWEEP_END */

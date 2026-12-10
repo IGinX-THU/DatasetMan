@@ -285,3 +285,14 @@
 .kv-item:hover { border-color: #2d6cdf !important; box-shadow: 0 4px 14px rgba(45,108,223,.16) !important; }
 .kv-key { color: #25314a !important; }
 .toolbar-btn { border-radius: 5px !important; box-shadow: 0 1px 3px rgba(24,40,70,.12) !important; }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .key-value-viewer { background: #16171b !important; }
+:host-context(html.dark-mode) .kv-toolbar { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .breadcrumb { color: #8f99ab !important; }
+:host-context(html.dark-mode) .kv-item { background: #16171b !important; border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .kv-key { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .kv-type-badge.unknown { background: #16171b !important; }
+:host-context(html.dark-mode) .kv-value { color: #a8b2c4 !important; background: #16171b !important; }
+:host-context(html.dark-mode) .breadcrumb-item { color: #7fb0ff !important; }
+/* DARK_MODE_SWEEP_END */

@@ -872,7 +872,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const version = dataset.versionNo || dataset.version || '-';
         
         overlay.innerHTML = `
-            <div style="
+            <div class="app-modal-box" style="
                 background: white;
                 border-radius: 8px;
                 padding: 24px;
@@ -1594,7 +1594,7 @@ document.addEventListener('DOMContentLoaded', function() {
         `;
 
         const dialog = document.createElement('div');
-        dialog.className = 'confirm-dialog';
+        dialog.className = 'confirm-dialog app-modal-box';
         dialog.style.cssText = `
             background: white;
             border-radius: 8px;
@@ -3029,6 +3029,7 @@ window.showUserManual = function() {
     
     // 创建模态框内容容器
     const modalContainer = document.createElement('div');
+    modalContainer.className = 'app-modal-box';
     modalContainer.style.cssText = `
         width: 90%;
         height: 90%;
@@ -3136,6 +3137,7 @@ window.showAbout = function() {
     
     // 创建模态框内容容器
     const modalContainer = document.createElement('div');
+    modalContainer.className = 'app-modal-box';
     modalContainer.style.cssText = `
         width: 500px;
         max-width: 90vw;

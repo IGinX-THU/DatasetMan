@@ -695,3 +695,54 @@ tr:hover {
 .quick-time-btn.active { background: #2d6cdf !important; color: #fff !important; border-color: #1e59c4 !important; }
 .table-title { color: #25314a; font-weight: 600; }
 .table-wrapper { border: 1px solid #dfe6f0 !important; border-radius: 8px !important; }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) /* 图表区域 */
+.chart-section { background: #16171b !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .chart-header { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .chart-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .chart-control-label { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .chart-control-select { border: 1px solid #2d2d30 !important; background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) /* 操作区域 */
+.operations-section { background: #16171b !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .operations-header { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .operations-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .query-controls { background: #16171b !important; border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .query-label { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .query-input { border: 1px solid #404046 !important; }
+:host-context(html.dark-mode) .query-select { border: 1px solid #404046 !important; background: #232327 !important; }
+:host-context(html.dark-mode) .quick-time-btn { border: 1px solid #404046 !important; background: #232327 !important; }
+:host-context(html.dark-mode) .query-btn:disabled { background: #33343a !important; }
+:host-context(html.dark-mode) .reset-btn { background: #232327 !important; color: #c6ccd8 !important; border: 1px solid #404046 !important; }
+:host-context(html.dark-mode) .reset-btn:hover { background: #12253d !important; }
+:host-context(html.dark-mode) .reset-btn:disabled { color: #8f99ab !important; }
+:host-context(html.dark-mode) /* Loading效果 */
+.loading-overlay { background: rgba(8, 9, 12, 0.88) !important; }
+:host-context(html.dark-mode) .loading-text { color: #8f99ab !important; }
+:host-context(html.dark-mode) /* 表格区域 */
+.table-section { background: #16171b !important; }
+:host-context(html.dark-mode) .table-header { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .table-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .selected-points-label { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .selected-point-item { background: #1a2a4d !important; }
+:host-context(html.dark-mode) th, td { border-bottom: 1px solid #26262a !important; }
+:host-context(html.dark-mode) th { background: #1e1f24 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) tr:hover { background: #23242a !important; }
+:host-context(html.dark-mode) .modal,
+.modal-dialog { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .modal-header { border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .modal-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-close { color: #a8b2c4 !important; }
+:host-context(html.dark-mode) .modal-close:hover { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .modal-body { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .modal-footer { border-top: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .modal-btn { border: 1px solid #404046 !important; background: #1b1c21 !important; }
+:host-context(html.dark-mode) /* ===== v12 桌面精致化：时序数据视图 ===== */
+.visualization-container { border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .visualization-header { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .chart-section { border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .chart-control-select,
+.query-input,
+.query-select { border: 1px solid #404046 !important; }
+:host-context(html.dark-mode) .table-wrapper { border: 1px solid #2d2d30 !important; }
+/* DARK_MODE_SWEEP_END */

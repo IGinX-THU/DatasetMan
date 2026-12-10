@@ -89,3 +89,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .tab:hover { background: rgba(8, 9, 12, 0.88) !important; }
+:host-context(html.dark-mode) .tab.active { background: rgba(8, 9, 12, 0.88) !important; }
+/* DARK_MODE_SWEEP_END */

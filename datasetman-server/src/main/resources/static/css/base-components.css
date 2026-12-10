@@ -972,3 +972,193 @@
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
 }
+
+/* =====================================================================
+ * DARK_MODE_SHADOW_BEGIN — 暗黑模式（Shadow 组件内部）
+ * 本文件被各组件 CSS @import 进 Shadow Root，主文档规则无法穿透，
+ * 只能用 :host-context(html.dark-mode) 匹配主文档 <html> 上的主题类。
+ * 特异性高于本文件前面的硬编码浅色规则（.data-table th/td 等），
+ * 且位于文件末尾，可稳定压过浅色样式。浅色模式零影响。
+ * ===================================================================== */
+:host-context(html.dark-mode) {
+  --nv-line: #3a3b42;
+}
+
+/* 表格：暗色数据网格 */
+:host-context(html.dark-mode) .data-table th,
+:host-context(html.dark-mode) .table th {
+  background: #1e1f24 !important;
+  border-color: #2d2d30 !important;
+  border-bottom-color: #2d2d30 !important;
+  color: #a8b2c4 !important;
+}
+:host-context(html.dark-mode) .data-table td,
+:host-context(html.dark-mode) .table td {
+  background: transparent !important;
+  border-color: #26262a !important;
+  border-bottom-color: #26262a !important;
+  color: #c6ccd8 !important;
+}
+:host-context(html.dark-mode) .data-table tr:hover,
+:host-context(html.dark-mode) .table tr:hover {
+  background: #1a1f2b !important;
+}
+:host-context(html.dark-mode) .table-wrapper {
+  border-color: #2d2d30 !important;
+}
+:host-context(html.dark-mode) .data-table span.edit {
+  color: #7fb0ff !important;
+}
+:host-context(html.dark-mode) .empty-hint {
+  color: #6d7686 !important;
+}
+
+/* 弹窗：暗色标题条 / 底条 / 标题字 */
+:host-context(html.dark-mode) .modal,
+:host-context(html.dark-mode) .register-container,
+:host-context(html.dark-mode) .change-password-container,
+:host-context(html.dark-mode) .dialog-container {
+  background: #1b1c21 !important;
+}
+:host-context(html.dark-mode) .modal-header,
+:host-context(html.dark-mode) .register-header,
+:host-context(html.dark-mode) .change-password-header,
+:host-context(html.dark-mode) .dialog-header {
+  background: #222328 !important;
+  border-bottom-color: #3a3b42 !important;
+}
+:host-context(html.dark-mode) .modal-title,
+:host-context(html.dark-mode) .register-title,
+:host-context(html.dark-mode) .change-password-title,
+:host-context(html.dark-mode) .dialog-title {
+  color: #cfd6e4 !important;
+}
+:host-context(html.dark-mode) .modal-footer,
+:host-context(html.dark-mode) .register-footer,
+:host-context(html.dark-mode) .change-password-footer,
+:host-context(html.dark-mode) .dialog-footer {
+  background: #1b1c21 !important;
+  border-top-color: #3a3b42 !important;
+}
+
+/* 表单控件：暗底浅字 */
+:host-context(html.dark-mode) .form-control,
+:host-context(html.dark-mode) .modal-input,
+:host-context(html.dark-mode) .modal-textarea,
+:host-context(html.dark-mode) .filter-input {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #d7dce6 !important;
+}
+:host-context(html.dark-mode) .modal-label,
+:host-context(html.dark-mode) .filter-label {
+  color: #a8b2c4 !important;
+}
+
+/* 分页：暗色页码按钮 */
+:host-context(html.dark-mode) .page-btn {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #c6ccd8 !important;
+}
+:host-context(html.dark-mode) .page-btn.active {
+  background: #2d6cdf !important;
+  border-color: #2d6cdf !important;
+  color: #fff !important;
+}
+/* DARK_MODE_SHADOW_END */
+
+/* =====================================================================
+ * DARK_MODE_SHADOW_BEGIN — 暗黑模式（Shadow 组件内部）
+ * 本文件被各组件 CSS @import 进 Shadow Root，主文档规则无法穿透，
+ * 只能用 :host-context(html.dark-mode) 匹配主文档 <html> 上的主题类。
+ * 特异性高于本文件前面的硬编码浅色规则（.data-table th/td 等），
+ * 且位于文件末尾，可稳定压过浅色样式。浅色模式零影响。
+ * ===================================================================== */
+:host-context(html.dark-mode) {
+  --nv-line: #3a3b42;
+}
+
+/* 表格：暗色数据网格 */
+:host-context(html.dark-mode) .data-table th,
+:host-context(html.dark-mode) .table th {
+  background: #1e1f24 !important;
+  border-color: #2d2d30 !important;
+  border-bottom-color: #2d2d30 !important;
+  color: #a8b2c4 !important;
+}
+:host-context(html.dark-mode) .data-table td,
+:host-context(html.dark-mode) .table td {
+  background: transparent !important;
+  border-color: #26262a !important;
+  border-bottom-color: #26262a !important;
+  color: #c6ccd8 !important;
+}
+:host-context(html.dark-mode) .data-table tr:hover,
+:host-context(html.dark-mode) .table tr:hover {
+  background: #1a1f2b !important;
+}
+:host-context(html.dark-mode) .table-wrapper {
+  border-color: #2d2d30 !important;
+}
+:host-context(html.dark-mode) .data-table span.edit {
+  color: #7fb0ff !important;
+}
+:host-context(html.dark-mode) .empty-hint {
+  color: #6d7686 !important;
+}
+
+/* 弹窗：暗色标题条 / 底条 / 标题字 */
+:host-context(html.dark-mode) .modal,
+:host-context(html.dark-mode) .register-container,
+:host-context(html.dark-mode) .change-password-container,
+:host-context(html.dark-mode) .dialog-container {
+  background: #1b1c21 !important;
+}
+:host-context(html.dark-mode) .modal-header,
+:host-context(html.dark-mode) .register-header,
+:host-context(html.dark-mode) .change-password-header,
+:host-context(html.dark-mode) .dialog-header {
+  background: #222328 !important;
+  border-bottom-color: #3a3b42 !important;
+}
+:host-context(html.dark-mode) .modal-title,
+:host-context(html.dark-mode) .register-title,
+:host-context(html.dark-mode) .change-password-title,
+:host-context(html.dark-mode) .dialog-title {
+  color: #cfd6e4 !important;
+}
+:host-context(html.dark-mode) .modal-footer,
+:host-context(html.dark-mode) .register-footer,
+:host-context(html.dark-mode) .change-password-footer,
+:host-context(html.dark-mode) .dialog-footer {
+  background: #1b1c21 !important;
+  border-top-color: #3a3b42 !important;
+}
+
+/* 表单控件：暗底浅字 */
+:host-context(html.dark-mode) .form-control,
+:host-context(html.dark-mode) .modal-input,
+:host-context(html.dark-mode) .modal-textarea,
+:host-context(html.dark-mode) .filter-input {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #d7dce6 !important;
+}
+:host-context(html.dark-mode) .modal-label,
+:host-context(html.dark-mode) .filter-label {
+  color: #a8b2c4 !important;
+}
+
+/* 分页：暗色页码按钮 */
+:host-context(html.dark-mode) .page-btn {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #c6ccd8 !important;
+}
+:host-context(html.dark-mode) .page-btn.active {
+  background: #2d6cdf !important;
+  border-color: #2d6cdf !important;
+  color: #fff !important;
+}
+/* DARK_MODE_SHADOW_END */

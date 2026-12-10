@@ -251,3 +251,7 @@
 .dark-mode .timeline-detail {
     background: #1a1a1a;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .sql-block { background: #16171b !important; color: #c6ccd8 !important; }
+/* DARK_MODE_SWEEP_END */

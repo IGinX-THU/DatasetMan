@@ -249,3 +249,17 @@
   border-radius: 3px !important;
 }
 /* NAVICAT_POLISH_END */
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) { --nv-line: #3a3b42; }
+:host-context(html.dark-mode) .form-control { border: 2px solid #404046 !important; background: #16171b !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .form-control:focus { background: #16171b !important; }
+:host-context(html.dark-mode) .modal-header, .register-header, .change-password-header, .dialog-header { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .modal-title, .register-title, .change-password-title, .dialog-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-footer, .register-footer, .change-password-footer, .dialog-footer { background: #1b1c21 !important; }
+:host-context(html.dark-mode) /* 数据网格：细边框 + 紧凑行 + 硬表头，像 Navicat 结果网格 */
+.data-table, .table { border: 1px solid #3a3b42 !important; }
+:host-context(html.dark-mode) .data-table th, .table th { background: #1e1f24 !important; border: 1px solid #3a3b42 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .data-table td, .table td { border: 1px solid #26262a !important; }
+:host-context(html.dark-mode) .table-wrapper { border: 1px solid #3a3b42 !important; }
+/* DARK_MODE_SWEEP_END */

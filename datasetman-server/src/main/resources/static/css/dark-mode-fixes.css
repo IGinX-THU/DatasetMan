@@ -1,0 +1,300 @@
+/* =====================================================================
+ * dark-mode-fixes.css — 暗黑模式修复层（整个文件最后加载）
+ * ---------------------------------------------------------------------
+ * 背景：interaction.css / navicat-polish.css 的大量浅色 !important 规则
+ *      会压掉 main.css / desktop-shell.css 里不带 !important 的暗色规则；
+ *      且组件用的暗色变量挂在从未被设置的 [data-theme="dark"] 上。
+ * 方案：本文件在所有 CSS 之后加载，用 html.dark-mode 前缀 + !important
+ *      逐项压回；同时在 html.dark-mode 上激活暗色变量 —— CSS 自定义属性
+ *      可穿透 Shadow DOM，所有用 var() 的组件（含 shadow 组件）自动变暗。
+ * 约束：所有规则都圈定在 html.dark-mode 作用域内，浅色模式零影响；
+ *      只改配色/边框/阴影，不改任何尺寸/布局/display（遵守历史禁令）。
+ * ===================================================================== */
+
+/* ---------------------------------------------------------------------
+ * 0. 暗色变量激活（穿透 Shadow DOM，组件内 var(--bg-primary) 等全部生效）
+ * --------------------------------------------------------------------- */
+html.dark-mode {
+  --color-primary: #4a9eff;
+  --color-primary-hover: #66b3ff;
+  --color-primary-light: #1a3a52;
+  --color-success-light: #162312;
+  --color-warning-light: #2b2111;
+  --color-danger: #ff4d4f;
+  --color-danger-light: #2a1215;
+  --color-info-light: #111d2c;
+  --bg-primary: #1f2329;
+  --bg-secondary: #2b2f36;
+  --bg-tertiary: #373a40;
+  --bg-overlay: rgba(0, 0, 0, 0.7);
+  --bg-disabled: #2c2c2c;
+  --text-primary: #f0f0f0;
+  --text-secondary: #b4b4b4;
+  --text-tertiary: #808080;
+  /* 彩色按钮（蓝/绿/红底）上的文字保持白色，否则深字压在彩底上看不清 */
+  --text-inverse: #ffffff;
+  --border-primary: #4a4a4a;
+  --border-secondary: #5a5a5a;
+  --border-tertiary: #3a3a40;
+  --border-focus: #4a9eff;
+  --border-error: #ff4d4f;
+}
+
+/* ---------------------------------------------------------------------
+ * 1. Ribbon：暗色分组底、按钮磁贴、分隔线
+ * --------------------------------------------------------------------- */
+html.dark-mode .ribbon-bar {
+  background: linear-gradient(180deg, #232428, #1b1c1f) !important;
+  border-bottom: 1px solid #2d2d30 !important;
+  box-shadow: none !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) {
+  border-right: 1px solid #2d2d30 !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group):last-of-type {
+  border-right: none !important;
+}
+html.dark-mode .ribbon-group > .ribbon-group-title {
+  color: #8f99ab !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn:hover {
+  background: #23242a !important;
+  box-shadow: 0 0 0 1px #3a3b42 !important;
+  border-color: transparent !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn:active {
+  background: #2a2b31 !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn .ribbon-btn-icon {
+  background: #25262b !important;
+  border-color: #3a3b42 !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn:hover .ribbon-btn-icon {
+  background: #2a2b31 !important;
+  border-color: #4a4b55 !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn .ribbon-btn-text {
+  color: #c3cad6 !important;
+}
+html.dark-mode .ribbon-group:not(.ribbon-sql-group) .ribbon-btn:hover .ribbon-btn-text {
+  color: #7fb0ff !important;
+}
+html.dark-mode .ribbon-separator {
+  background: linear-gradient(to bottom, transparent, #3a3b42 18%, #3a3b42 82%, transparent) !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 2. SQL 组：标签、数据视图下拉、SQL 输入框（配色修复，尺寸不动）
+ * --------------------------------------------------------------------- */
+html.dark-mode .ribbon-view-label,
+html.dark-mode .ribbon-sql-label {
+  color: #7fb0ff !important;
+}
+html.dark-mode select.ribbon-modality-select {
+  background-color: #2a2a2e !important;
+  color: #d7dce6 !important;
+  border-color: #404046 !important;
+  box-shadow: none !important;
+}
+html.dark-mode select.ribbon-modality-select:focus {
+  border-color: #4c89ff !important;
+  background-color: #232327 !important;
+  box-shadow: 0 0 0 3px rgba(76, 137, 255, 0.18) !important;
+}
+html.dark-mode select.ribbon-modality-select option {
+  background: #232327;
+  color: #d7dce6;
+}
+html.dark-mode .ribbon-sql-textarea {
+  background: #2a2a2e !important;
+  border-color: #404046 !important;
+  color: #d7dce6 !important;
+  box-shadow: none !important;
+}
+html.dark-mode .ribbon-sql-textarea::placeholder {
+  color: #7a8496;
+}
+html.dark-mode .ribbon-sql-textarea:focus {
+  background: #232327 !important;
+  border-color: #4c89ff !important;
+  box-shadow: 0 0 0 3px rgba(76, 137, 255, 0.15) !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 3. 停靠面板标题条 + 工作区
+ * --------------------------------------------------------------------- */
+html.dark-mode .sidebar-title,
+html.dark-mode .workspace-title {
+  background: linear-gradient(180deg, #232428, #1b1c1f) !important;
+  border-bottom: 1px solid #2d2d30 !important;
+  color: #cfd6e4 !important;
+}
+html.dark-mode .workspace-content {
+  background: #0e0e10 !important;
+  box-shadow: inset 0 0 0 1px #26262a !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 4. 资源树 hover/选中（interaction.css 浅色 !important 的反向覆盖）
+ * --------------------------------------------------------------------- */
+html.dark-mode .tree-node:hover {
+  background: #23242a !important;
+}
+html.dark-mode .tree-node.active {
+  background: #1e3a5f !important;
+  color: #64b5f6 !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 5. 下拉菜单 + 子菜单（工具 → 主题 等）
+ * --------------------------------------------------------------------- */
+html.dark-mode .dropdown-menu {
+  background: #17181c !important;
+  border-color: #3a3b42 !important;
+}
+html.dark-mode .dropdown-menu > li {
+  color: #c6ccd8 !important;
+}
+html.dark-mode .dropdown-menu > li:hover {
+  background: #23242a !important;
+  color: #7fb0ff !important;
+}
+html.dark-mode .dropdown-menu .submenu {
+  background: #17181c !important;
+  border-color: #3a3b42 !important;
+}
+html.dark-mode .dropdown-menu .submenu li {
+  color: #c6ccd8 !important;
+}
+html.dark-mode .dropdown-menu .submenu li:hover {
+  background: #23242a !important;
+  color: #7fb0ff !important;
+}
+html.dark-mode .dropdown-menu > li#menu-register-heterogeneous-data-source,
+html.dark-mode .dropdown-menu > li#permissionManagementMenuItem,
+html.dark-mode .dropdown-menu > li#menu-clear-workspace,
+html.dark-mode .dropdown-menu > li#menu-about {
+  box-shadow: inset 0 1px 0 #26262a !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 6. 内容卡片 + 表格（数据源列表等主文档表格的暗色数据网格）
+ * --------------------------------------------------------------------- */
+html.dark-mode .db-table-card,
+html.dark-mode .parsing-filter-card,
+html.dark-mode .parsing-table-card {
+  background: #16171b !important;
+  border-color: #2d2d30 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4) !important;
+}
+html.dark-mode .table-toolbar {
+  border-bottom: 1px solid #26262a !important;
+}
+html.dark-mode .empty-hint {
+  color: #6d7686 !important;
+}
+html.dark-mode table.data-table,
+html.dark-mode table.table {
+  border-color: #2d2d30 !important;
+}
+html.dark-mode table th {
+  background: #1e1f24 !important;
+  border-color: #2d2d30 !important;
+  color: #a8b2c4 !important;
+}
+html.dark-mode table td {
+  border-color: #26262a !important;
+  color: #c6ccd8 !important;
+}
+html.dark-mode table tbody tr:hover {
+  background: #1a1f2b !important;
+}
+html.dark-mode tr:hover td {
+  background: transparent !important;
+}
+
+/* 表格行内「编辑」按钮（组件里写死白底蓝字 → 暗色描边样式） */
+html.dark-mode .action-btn.edit {
+  background: transparent !important;
+  color: #7fb0ff !important;
+  border-color: #3a6fb8 !important;
+}
+html.dark-mode .action-btn.edit:hover {
+  background: #3a6fb8 !important;
+  border-color: #3a6fb8 !important;
+  color: #fff !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 7. 表单控件 / 弹窗
+ * --------------------------------------------------------------------- */
+html.dark-mode .form-control,
+html.dark-mode .modal-input,
+html.dark-mode .modal-textarea,
+html.dark-mode .native-input {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #d7dce6 !important;
+}
+html.dark-mode .modal {
+  background: #1b1c21 !important;
+}
+html.dark-mode .modal-header {
+  background: #222328 !important;
+  border-bottom-color: #2d2d30 !important;
+  color: #cfd6e4 !important;
+}
+html.dark-mode .modal-btn {
+  background: #232327 !important;
+  border-color: #404046 !important;
+  color: #c6ccd8 !important;
+}
+html.dark-mode .modal-btn.primary {
+  background: #2d6cdf !important;
+  border-color: #2d6cdf !important;
+  color: #fff !important;
+}
+
+/* ---------------------------------------------------------------------
+ * 8. 滚动条
+ * --------------------------------------------------------------------- */
+html.dark-mode ::-webkit-scrollbar-thumb {
+  background: #3a3b42;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+html.dark-mode ::-webkit-scrollbar-thumb:hover {
+  background: #4a4b55;
+  background-clip: padding-box;
+}
+
+/* ---------------------------------------------------------------------
+ * 9. 动态弹窗（main.js 内联白底容器统一加 app-modal-box 类后在此覆盖）
+ *    !important 规则可压过无 !important 的内联 background: white
+ * --------------------------------------------------------------------- */
+html.dark-mode .app-modal-box {
+  background: #1b1c21 !important;
+}
+html.dark-mode .app-modal-box h3 {
+  color: #cfd6e4 !important;
+}
+html.dark-mode .app-modal-box p {
+  color: #a8b2c4 !important;
+}
+html.dark-mode .app-modal-box strong {
+  color: #7fb0ff !important;
+}
+html.dark-mode .dialog-content {
+  background: transparent !important;
+}
+html.dark-mode .dialog-content button,
+html.dark-mode .confirm-dialog button {
+  background: #232327 !important;
+  color: #c6ccd8 !important;
+  border-color: #404046 !important;
+}
+html.dark-mode .dialog-content button:hover,
+html.dark-mode .confirm-dialog button:hover {
+  border-color: #4c89ff !important;
+  color: #7fb0ff !important;
+}

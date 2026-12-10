@@ -249,3 +249,24 @@
 .ss-id { color: #1e59c4 !important; }
 .toolbar-btn { border-radius: 5px !important; box-shadow: 0 1px 3px rgba(24,40,70,.12) !important; }
 .json-key { color: #92278f; }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .semi-structured-viewer { background: #16171b !important; }
+:host-context(html.dark-mode) .ss-toolbar { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .breadcrumb { color: #8f99ab !important; }
+:host-context(html.dark-mode) .breadcrumb-separator { color: #8f99ab !important; }
+:host-context(html.dark-mode) .ss-list { background: #16171b !important; border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .ss-item:hover { background: #23242a !important; }
+:host-context(html.dark-mode) .ss-id { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .ss-field-name { color: #8f99ab !important; }
+:host-context(html.dark-mode) .ss-field-value { color: #8f99ab !important; }
+:host-context(html.dark-mode) /* JSON Tree View Styles */
+.json-tree { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .json-null { color: #8f99ab !important; }
+:host-context(html.dark-mode) .json-bracket { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .json-comma { color: #8f99ab !important; }
+:host-context(html.dark-mode) .json-toggle { color: #8f99ab !important; }
+:host-context(html.dark-mode) .json-preview { color: #8f99ab !important; }
+:host-context(html.dark-mode) .json-item:hover { background: #23242a !important; }
+:host-context(html.dark-mode) .breadcrumb-item { color: #7fb0ff !important; }
+/* DARK_MODE_SWEEP_END */

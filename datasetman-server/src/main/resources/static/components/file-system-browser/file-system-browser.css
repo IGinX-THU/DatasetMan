@@ -450,3 +450,30 @@
 .file-item { border: 1px solid #e3eaf3 !important; border-radius: 8px !important; transition: border-color .14s, box-shadow .14s !important; }
 .file-item:hover { border-color: #2d6cdf !important; box-shadow: 0 4px 14px rgba(45,108,223,.14) !important; }
 .file-content { background: #f7f9fc; }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .file-browser { background: #16171b !important; }
+:host-context(html.dark-mode) .file-toolbar { background: #1e1f24 !important; border-bottom: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .breadcrumb { color: #8f99ab !important; }
+:host-context(html.dark-mode) .breadcrumb-separator { color: #8f99ab !important; }
+:host-context(html.dark-mode) .file-item { background: #16171b !important; border: 1px solid #2d2d30 !important; }
+:host-context(html.dark-mode) .file-name { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .file-size { color: #8f99ab !important; }
+:host-context(html.dark-mode) .loading { color: #8f99ab !important; }
+:host-context(html.dark-mode) .preview-header { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .preview-content { background: #16171b !important; }
+:host-context(html.dark-mode) .preview-text { background: #16171b !important; }
+:host-context(html.dark-mode) .document-preview-info p { color: #8f99ab !important; }
+:host-context(html.dark-mode) .lightbox-toolbar { background: rgba(8, 9, 12, 0.88) !important; }
+:host-context(html.dark-mode) .lightbox-zoom { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) /* ===== CAD/CAE 文件识别与预览 ===== */
+.cad-badge { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .cad-badge-primary { background: #1a2a4d !important; }
+:host-context(html.dark-mode) .cad-string { background: #16171b !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .cad-tree { background: #16171b !important; }
+:host-context(html.dark-mode) .cad-type-group { background: #16301f !important; }
+:host-context(html.dark-mode) .cad-type-dataset { background: #1a2a4d !important; }
+:host-context(html.dark-mode) .cad-type-other { background: #2e2817 !important; }
+:host-context(html.dark-mode) .breadcrumb-item { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .file-content { background: #16171b !important; }
+/* DARK_MODE_SWEEP_END */

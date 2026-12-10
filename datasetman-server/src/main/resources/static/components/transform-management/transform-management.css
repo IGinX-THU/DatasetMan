@@ -307,3 +307,16 @@
 .dark-mode .upload-icon {
     fill: #64b5f6;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .action-btn.edit { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .modal { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .modal-header { border-bottom: 1px solid #404046 !important; }
+:host-context(html.dark-mode) .modal-header span { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-close:hover { background: #1b1c21 !important; }
+:host-context(html.dark-mode) /* Button Styles - 照搬 association-rules */
+.btn { background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .btn-cancel { background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) /* Modal Footer - 照搬 association-rules */
+.modal-footer { border-top: 1px solid #404046 !important; }
+/* DARK_MODE_SWEEP_END */
