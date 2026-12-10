@@ -1,0 +1,91 @@
+/* ---------------------------------------------------------------------
+ * AppStatusBar - 桌面应用底部状态栏（Shadow DOM 内部样式）
+ * 设计语言：Navicat / VS 类 C 端状态栏 —— 细边框、紧凑分段、
+ *          原生小按钮、无圆角卡片感；颜色继承主文档 v12 顶栏变量。
+ * 注意：本文件在 Shadow 内加载，主文档 CSS 无法穿透，故需自包含。
+ * --------------------------------------------------------------------- */
+:host {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 30px;
+    z-index: 300;
+    display: block;
+    font-family: 'Segoe UI', 'Microsoft YaHei', Tahoma, Geneva, Verdana, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+* { box-sizing: border-box; }
+
+.bar {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 10px;
+    background: linear-gradient(180deg,
+                var(--v12-title1, #2a3c5a),
+                var(--v12-title2, #1b2b45));
+    border-top: 1px solid #13213a;
+    color: #dbe6f7;
+    user-select: none;
+}
+
+.group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+}
+
+/* IDE 活动栏式纯图标按钮：正方形、图标居中、hover/active 原生反馈 */
+.tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    margin: 0;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background: transparent;
+    color: #c5d4ea;
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+    transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.tab:hover {
+    background: rgba(255, 255, 255, .12);
+    border-color: rgba(255, 255, 255, .17);
+    color: #ffffff;
+}
+.tab.active {
+    background: rgba(255, 255, 255, .20);
+    border-color: rgba(255, 255, 255, .30);
+    color: #ffffff;
+    box-shadow: inset 2px 0 0 #7fb2ff;
+}
+.tab:focus-visible { outline: 1px solid #7fb2ff; outline-offset: 1px; }
+.tab[hidden] { display: none !important; }
+
+.tree-icon {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    display: block;
+}
+/* 根节点轻微填充，强化「树」的层级语义 */
+.node-root { fill: currentColor; fill-opacity: .16; }
+
+.center {
+    flex: 1 1 auto;
+    text-align: center;
+    font-size: 12px;
+    letter-spacing: .3px;
+    color: #a9bddb;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}

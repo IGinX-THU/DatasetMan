@@ -6,8 +6,8 @@
  *      紧凑、细边框、清晰分隔的桌面数据库工具质感。
  *
  * 严守历史禁令（违反过）：
- *  1) 不动 SQL 组内部任何尺寸（数据视图下拉 / SQL 框 / 执行按钮）——不出现
- *     .ribbon-sql-group 内部选择器。
+ *  1) SQL 组内数据视图下拉 / SQL 框 / 执行按钮的宽度与内部结构不变；
+ *     高度已按用户明确指示压矮（SQL 框 60→48、执行按钮 44→40）以容纳组名。
  *  2) 绝不设 .ribbon-group 的 display，隐藏入口保持隐藏。
  *  3) 不统一图标、不 grayscale / mask / font-size:0（图标由 JS 一对一替换）。
  *  4) 树 / 侧栏不加 width / max-height 过渡（会卡）；本文件零 transition 到布局属性。
@@ -79,15 +79,11 @@
 }
 
 /* ---------------------------------------------------------------------
- * C. 状态栏：Navicat 分段信息条（图标 + 文本贴合，细分隔）
+ * C. 状态栏：已控件化为 <app-status-bar>（Shadow DOM）
+ *    内部样式（含数据源连接树图标）由组件自带
+ *    app-status-bar.css 提供，主文档 CSS 无法穿透 shadow，故此处只定宿主。
  * --------------------------------------------------------------------- */
-.bottom-sidebar-tabs {
-  box-shadow: none !important;
-}
-.bottom-sidebar-spacer {
-  letter-spacing: .3px !important;
-  font-size: 12px !important;
-}
+app-status-bar { display: block !important; }
 
 /* ---------------------------------------------------------------------
  * D. 主文档层可见表格：Navicat 数据网格
@@ -112,3 +108,29 @@ table td {
   color: #3b4658 !important;
 }
 table tbody tr:hover { background: #eaf2ff !important; }
+
+/* ---------------------------------------------------------------------
+ * E. 桌面壳层去网页感：原生菜单栏 / 窗口标题栏 / 停靠面板标识
+ *    纯装饰：不改高度、不改 display、不设布局过渡、不碰 SQL 组与图标
+ * --------------------------------------------------------------------- */
+/* 顶栏加一条品牌高光顶边（桌面应用标题栏质感），保留原有外阴影 */
+.top-nav {
+  box-shadow: inset 0 1px 0 rgba(122, 166, 235, .32),
+              0 1px 3px rgba(10, 25, 50, .25) !important;
+}
+/* 菜单项直角化：去掉网页圆角标签感，保留原有 hover / active 反馈 */
+.nav-tabs .tab,
+.nav-tabs .tab .dropdown-trigger {
+  border-radius: 0 !important;
+}
+/* 停靠面板标题条：左侧品牌色竖条 + 字重，像 VS / Navicat 的面板标识 */
+.sidebar-panel .sidebar-title,
+.sidebar-title,
+.workspace-title {
+  border-left: 3px solid var(--v12-brand, #2d6cdf) !important;
+  font-weight: 600 !important;
+}
+/* 工作区内容：内收细边框，像对象窗格而非整页白板 */
+.workspace-content {
+  box-shadow: inset 0 0 0 1px var(--nv-line-soft) !important;
+}

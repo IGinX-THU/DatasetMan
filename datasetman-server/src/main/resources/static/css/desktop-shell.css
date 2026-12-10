@@ -1238,9 +1238,9 @@ tr:hover td {
     display: none !important;
 }
 
-/* Make room for bottom sidebar tabs */
+/* Make room for the 30px bottom status bar (matches 30px top nav height) */
 body {
-    padding-bottom: 40px;
+    padding-bottom: 30px;
 }
 
 /* ===== SQL 快捷查询（ribbon 可换行文本框，结果由 sql-result-panel 组件在工作区展示） ===== */
@@ -1322,8 +1322,10 @@ html.dark-mode .ribbon-modality-select {
     width: auto;
     min-width: 320px;
     max-width: 1200px;
-    min-height: 60px;
-    max-height: 140px;
+    min-height: 40px;
+    height: 40px;
+    max-height: 40px;
+    resize: none;
     align-self: center;
     padding: 8px 12px;
     border: 1px solid #e2e6ef;
@@ -1331,7 +1333,6 @@ html.dark-mode .ribbon-modality-select {
     font-size: 13px;
     line-height: 1.5;
     background: #fafbff;
-    resize: vertical;
     font-family: Consolas, Monaco, 'Courier New', monospace;
     box-sizing: border-box;
     outline: none;

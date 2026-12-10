@@ -25,6 +25,7 @@
  * 1. 顶部菜单栏：v12 深蓝渐变 + 清爽白字
  * --------------------------------------------------------------------- */
 .top-nav {
+  height: 40px !important;
   background: linear-gradient(180deg, var(--v12-title1), var(--v12-title2)) !important;
   border-bottom: 1px solid #13213a !important;
   box-shadow: 0 1px 3px rgba(10,25,50,.25) !important;
@@ -385,7 +386,7 @@ select.ribbon-modality-select:focus {
   color: var(--v12-brand-d) !important;
 }
 
-/* SQL 输入框：聚焦蓝环（保持 min-height:60px 与 flex 尺寸不变） */
+/* SQL 输入框：聚焦蓝环（高度已按用户要求压矮：60 → 48，见 desktop-shell.css） */
 .ribbon-sql-textarea {
   border-radius: 5px !important;
   border: 1px solid #c9d6e8 !important;
@@ -394,6 +395,26 @@ select.ribbon-modality-select:focus {
 .ribbon-sql-textarea:focus {
   border-color: #2d6cdf !important;
   box-shadow: 0 0 0 3px rgba(45,108,223,.12) !important;
+}
+
+/* SQL 组组名「数据查询」：与其他 ribbon 组一致（贴底小字）。
+   组名空间由底部 padding 提供，SQL 框/执行按钮高度已按用户指示压矮，
+   宽度与原尺寸均不变。 */
+.ribbon-sql-group {
+  position: relative;
+  padding-top: 6px !important;
+  padding-bottom: 16px !important;
+}
+.ribbon-sql-group > .ribbon-group-title {
+  position: absolute !important;
+  left: 0; right: 0; bottom: 1px;
+  text-align: center;
+  font-size: 9px !important;
+  line-height: 12px !important;
+  letter-spacing: .3px;
+  color: var(--v12-ink3) !important;
+  margin: 0 !important;
+  font-weight: 500 !important;
 }
 
 /* 执行按钮：蓝底主按钮质感（尺寸严格保持 60×48，只改配色/阴影） */
@@ -471,7 +492,7 @@ select.ribbon-modality-select:focus {
   flex-direction: row !important;
   gap: 5px !important;
   width: 80px !important;
-  height: 44px !important;
+  height: 36px !important;
   padding: 0 9px !important;
   border-radius: 5px !important;
 }

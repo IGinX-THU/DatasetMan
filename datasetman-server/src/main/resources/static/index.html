@@ -30,25 +30,8 @@
         <div class="global-loading-text">正在加载页面...</div>
     </div>
 </div>
-<!-- Desktop Application Shell (Enhancement Layer) -->
-<div class="desktop-shell-enhancement">
-    <div class="bottom-sidebar-tabs">
-        <div class="bottom-sidebar-icons left-sidebar-icons">
-            <div class="bottom-sidebar-icon left-sidebar-icon active" data-target="left" data-panel="data" title="数据资源库">
-                <span class="sidebar-tab-icon">📊</span>
-            </div>
-        </div>
-        <div class="bottom-sidebar-spacer">清华信息国家研究中心</div>
-        <div class="bottom-sidebar-icons right-sidebar-icons">
-            <div class="bottom-sidebar-icon right-sidebar-icon active" data-target="right" data-panel="dataset" title="数据集" style="display:none;">
-                <span class="sidebar-tab-icon">📦</span>
-            </div>
-            <div class="bottom-sidebar-icon right-sidebar-icon" data-target="right" data-panel="knowledge" title="知识图谱" style="display:none;">
-                <span class="sidebar-tab-icon">🧠</span>
-            </div>
-        </div>
-    </div>
-</div>
+<!-- 桌面应用底部状态栏（Shadow DOM 控件，替换原 emoji 状态条） -->
+<app-status-bar></app-status-bar>
 <svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
   <!-- 新增图标 - Material Design Plus -->
   <symbol id="icon-add" viewBox="0 0 24 24">
@@ -215,7 +198,8 @@
                         窗口 ▸
                         <ul class="submenu">
                             <li id="menu-toggle-left-sidebar">左侧边栏</li>
-                            <li id="menu-toggle-right-sidebar">右侧边栏</li>
+                            <li id="menu-toggle-right-sidebar" style="display:none;">右侧边栏</li>
+                            <li id="menu-toggle-ribbon">功能栏</li>
                         </ul>
                     </li>
                     <li id="menu-clear-workspace">清空工作区</li>
@@ -297,6 +281,7 @@
         <div class="ribbon-separator"></div>
 
         <div class="ribbon-group ribbon-sql-group">
+            <div class="ribbon-group-title">数据查询</div>
             <div class="ribbon-buttons ribbon-sql-buttons">
                 <span class="ribbon-view-label">数据视图</span>
                 <select id="modalitySwitch" class="ribbon-modality-select" title="手动切换显示组件">
@@ -307,10 +292,10 @@
                     <option value="key_value">键值数据视图</option>
                 </select>
                 <span class="ribbon-sql-label">SQL查询</span>
-                <textarea id="sqlQueryInput" class="ribbon-sql-textarea" rows="2" placeholder="输入 SQL，按 Ctrl+Enter 执行；留空则查询左侧选中的数据节点"></textarea>
-                <button class="ribbon-btn" id="btn-sql-execute" title="执行 SQL (Ctrl+Enter)">
+                <textarea id="sqlQueryInput" class="ribbon-sql-textarea" rows="2" placeholder="输入 SQL，按 Ctrl+Enter 运行；留空则查询左侧选中的数据节点"></textarea>
+                <button class="ribbon-btn" id="btn-sql-execute" title="运行 SQL (Ctrl+Enter)">
                     <svg class="ribbon-btn-icon"><use href="#icon-search"></use></svg>
-                    <span class="ribbon-btn-text">执行</span>
+                    <span class="ribbon-btn-text">运行</span>
                 </button>
             </div>
         </div>
@@ -529,6 +514,7 @@
 <script src="./components/scene-analysis/scene-analysis.js"></script>
 <script src="./lib/jszip/jszip.min.js"></script>
 <script src="./lib/docx-preview/docx-preview.min.js"></script>
+<script src="./components/app-status-bar/app-status-bar.js"></script>
 <script src="./js/desktop-shell.js"></script>
 <script src="./js/interaction.js"></script>
 <script src="./js/sql-query.js"></script>
