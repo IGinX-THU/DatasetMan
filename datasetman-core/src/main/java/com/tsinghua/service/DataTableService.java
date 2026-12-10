@@ -196,7 +196,7 @@ public class DataTableService {
                 resultSet.add(recordMap);
             }
         } catch (Exception e) {
-            log.warn("Client方式查询失败，尝试使用SQL方式查询: {}", e.getMessage());
+            log.error("Client方式查询失败，尝试使用SQL方式查询: {}", e.getMessage(), e);
             return queryDataBySql(request);
         }
 
@@ -228,6 +228,8 @@ public class DataTableService {
             }
             
             // 提取时间参数（默认值与Client方式queryIginXTable保持一致，endKey按timePrecision换算单位）
+            // 未传 startTime/endTime 时不在 SQL 里筛选 key（查询全量）
+            boolean hasKeyRange = request.getStartTime() != null || request.getEndTime() != null;
             long startKey = Optional.ofNullable(request.getStartTime()).orElse(0L);
             long endKey = Optional.ofNullable(request.getEndTime()).orElse(calculateMaxTime(request.getTimePrecision()));
             long precision = request.getPrecision();
@@ -243,10 +245,14 @@ public class DataTableService {
             
             // 构建SQL
             String sql;
-            if (request.getAggregateType() == null || AggregateType.findByValue(request.getAggregateType()) == null) {
-                // SimpleQuery模式：SELECT suffixPath1, suffixPath2 FROM prefix WHERE key >= startKey AND key <= endKey
+            // 未传 key 范围时不做聚合，直接简单查询全量；有 key 范围且指定了有效聚合类型才 downsample
+            boolean useAggregate = hasKeyRange
+                    && request.getAggregateType() != null
+                    && AggregateType.findByValue(request.getAggregateType()) != null;
+            if (!useAggregate) {
+                // SimpleQuery模式：SELECT suffixPath1, suffixPath2 FROM prefix [WHERE ...]
                 String selectClause = String.join(", ", suffixPaths);
-                String whereClause = String.format(" WHERE key >= %d AND key <= %d", startKey, endKey);
+                String whereClause = hasKeyRange ? String.format(" WHERE key >= %d AND key <= %d", startKey, endKey) : "";
                 sql = String.format("SELECT %s FROM %s%s;", selectClause, tablePrefix, whereClause);
             } else {
                 // DownsampleQuery模式：SELECT aggregate(suffixPath) FROM prefix WHERE key >= startKey AND key <= endKey OVER WINDOW (SIZE precision IN [startKey, endKey])
@@ -259,7 +265,7 @@ public class DataTableService {
                     .collect(java.util.stream.Collectors.toList());
                 String selectClause = String.join(", ", aggregatePaths);
                 
-                String whereClause = String.format(" WHERE key >= %d AND key <= %d", startKey, endKey);
+                String whereClause = hasKeyRange ? String.format(" WHERE key >= %d AND key <= %d", startKey, endKey) : "";
                 String windowClause = String.format(" OVER WINDOW (SIZE %d IN [%d, %d])", precision, startKey, endKey);
                 sql = String.format("SELECT %s FROM %s%s%s;", selectClause, tablePrefix, whereClause, windowClause);
             }
@@ -596,14 +602,15 @@ public class DataTableService {
             boolean looksLikeFile = looksLikeFileData(request.getPaths());
             boolean hasFileData = looksLikeFile && streamFileBytes(request.getPaths(), response.getOutputStream());
             if (!hasFileData) {
-                // 路径不是文件，或 Client 方式没取到任何 byte[] chunk：回退用 session 执行等价 SQL，
-                // 把 IGinX 原始 print 文本转成二进制流返回（响应标记 text/plain，前端按文本预览）。
-                log.info("非文件数据（looksLikeFile={}），回退 session 查询 print, paths: {}", looksLikeFile, request.getPaths());
+                // 路径不是文件，或 Client 方式没取到任何 byte[] chunk：
+                // 直接复用 queryData（Client 查 + 原始二维表格式化 + SQL 兜底），拿其 printResult
+                // 转成二进制流返回（响应标记 text/plain，前端按文本预览）。
+                log.info("非文件数据（looksLikeFile={}），回退 queryData 取 print, paths: {}", looksLikeFile, request.getPaths());
                 String printResult;
                 try {
-                    printResult = queryPrintBySession(request);
+                    printResult = queryData(request).getPrintResult();
                 } catch (Exception ex) {
-                    log.error("session print 回退查询失败", ex);
+                    log.error("print 回退查询失败", ex);
                     printResult = "查询失败: " + ex.getMessage();
                 }
                 if (printResult == null) {
@@ -648,40 +655,6 @@ public class DataTableService {
             }
         }
         return false;
-    }
-
-    /** 非文件数据回退：用 session 执行等价 SQL，返回 IGinX 原始 print 文本 */
-    private String queryPrintBySession(DataQueryRequest request) {
-        String tablePrefix = extractCommonPrefix(request.getPaths());
-        List<String> suffixPaths = new ArrayList<>();
-        for (String path : request.getPaths()) {
-            if (path.startsWith(tablePrefix + ".")) {
-                suffixPaths.add(path.substring((tablePrefix + ".").length()));
-            } else {
-                suffixPaths.add(path);
-            }
-        }
-        String selectClause = suffixPaths.isEmpty() ? "*" : String.join(", ", suffixPaths);
-        String sql = "SELECT " + selectClause + " FROM " + tablePrefix + ";";
-        log.info("非文件数据回退 SQL: {}", sql);
-        try {
-            SessionExecuteSqlResult res = iginxSession.executeSql(sql);
-            String print;
-            try {
-                print = res.getResultInString(true, "ms");
-            } catch (Exception ex) {
-                log.warn("getResultInString 失败: {}", ex.getMessage());
-                print = null;
-            }
-            if (print == null || print.isEmpty()) {
-                String err = res.getParseErrorMsg();
-                print = (err != null && !err.isEmpty()) ? err : "";
-            }
-            return print;
-        } catch (Exception e) {
-            log.error("session 回退查询执行失败, sql: {}", sql, e);
-            return "查询失败: " + e.getMessage();
-        }
     }
 
     /**
