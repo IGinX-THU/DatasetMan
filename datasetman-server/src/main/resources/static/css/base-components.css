@@ -1033,6 +1033,11 @@
 :host-context(html.dark-mode) .dialog-title {
   color: #cfd6e4 !important;
 }
+/* 弹窗正文：workbench-crud-panel.css 把 .modal-body 写死成 #4b5563，
+   暗色下几乎看不见，这里按主题覆盖为浅色文字 */
+:host-context(html.dark-mode) .modal-body {
+  color: #c6ccd8 !important;
+}
 :host-context(html.dark-mode) .modal-footer,
 :host-context(html.dark-mode) .register-footer,
 :host-context(html.dark-mode) .change-password-footer,
@@ -1127,6 +1132,11 @@
 :host-context(html.dark-mode) .change-password-title,
 :host-context(html.dark-mode) .dialog-title {
   color: #cfd6e4 !important;
+}
+/* 弹窗正文：workbench-crud-panel.css 把 .modal-body 写死成 #4b5563，
+   暗色下几乎看不见，这里按主题覆盖为浅色文字 */
+:host-context(html.dark-mode) .modal-body {
+  color: #c6ccd8 !important;
 }
 :host-context(html.dark-mode) .modal-footer,
 :host-context(html.dark-mode) .register-footer,

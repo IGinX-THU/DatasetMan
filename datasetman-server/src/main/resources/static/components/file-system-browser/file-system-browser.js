@@ -855,7 +855,9 @@ class FileSystemBrowser extends HTMLElement {
             const decoder = new TextDecoder('utf-8');
             const textContent = decoder.decode(uint8Array);
 
-            this.currentImageUrl = null;
+            // 生成 Blob URL 供工具栏「下载」使用（downloadSelected 依赖 currentImageUrl）
+            const textBlob = new Blob([uint8Array], { type: 'text/plain;charset=utf-8' });
+            this.currentImageUrl = URL.createObjectURL(textBlob);
             this.currentFileName = fileName;
 
             fileGrid.classList.add('has-preview');

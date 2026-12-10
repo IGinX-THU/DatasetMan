@@ -135,10 +135,11 @@ public class RelationalDataService {
                 records = new ArrayList<>();
             }
 
-            return new TableDto(columns, records);
+            // Client 方式无 session，原始文本输出用 IginXTable.toString()
+            return new TableDto(columns, records, table.toString());
         } catch (Exception e) {
             log.error("Client方式查询也失败", e);
-            return new TableDto(new ArrayList<>(), new ArrayList<>());
+            return new TableDto(new ArrayList<>(), new ArrayList<>(), "");
         }
     }
 
@@ -808,7 +809,14 @@ public class RelationalDataService {
             keys.add("key");
         }
         keys.addAll(res.getPaths());
-        return new TableDto(keys, records);
+        // SQL 方式有 session，原始文本输出取 IGinX print
+        String printResult;
+        try {
+            printResult = res.getResultInString(true, "ms");
+        } catch (Exception ex) {
+            printResult = records.toString();
+        }
+        return new TableDto(keys, records, printResult == null ? records.toString() : printResult);
     }
 
     public Object countData(RelationalQueryRequest request) {

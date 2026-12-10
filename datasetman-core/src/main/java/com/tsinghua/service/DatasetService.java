@@ -56,60 +56,6 @@ public class DatasetService {
         }
     }
 
-    /**
-     * SQL 快捷查询（ribbon 输入框专用，新接口，不影响原 testSQL 行为）：
-     * 将游标式 QueryDataSet 物化为 {columns, rows, truncated}，便于前端直接渲染表格。
-     */
-    public Object querySQL(String sql) {
-        try {
-            CommonUtil.validateSql(sql);
-            SessionExecuteSqlResult res = iginxSession.executeSql(sql);
-            String parseError = res.getParseErrorMsg();
-            if (parseError != null && !parseError.isEmpty()) {
-                return parseError;
-            }
-            List<String> paths = res.getPaths() != null ? res.getPaths() : new ArrayList<>();
-            List<List<Object>> valueRows = res.getValues() != null ? res.getValues() : new ArrayList<>();
-            long[] keys = res.getKeys();
-            boolean hasKey = keys != null && keys.length > 0;
-            List<String> columns = new ArrayList<>();
-            if (hasKey) {
-                columns.add("key");
-            }
-            columns.addAll(paths);
-            final int maxRows = 1000;
-            boolean truncated = valueRows.size() > maxRows;
-            List<List<Object>> rows = new ArrayList<>();
-            for (List<Object> row : valueRows) {
-                if (rows.size() >= maxRows) {
-                    break;
-                }
-                List<Object> out = new ArrayList<>(row.size() + 1);
-                if (hasKey) {
-                    out.add(keys[rows.size()]);
-                }
-                for (Object v : row) {
-                    if (v instanceof byte[]) {
-                        out.add(ConvertUtil.isValidUtf8((byte[]) v)
-                                ? ConvertUtil.bytesToString((byte[]) v)
-                                : ConvertUtil.bytesToBase64((byte[]) v));
-                    } else {
-                        out.add(v);
-                    }
-                }
-                rows.add(out);
-            }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("columns", columns);
-            data.put("rows", rows);
-            data.put("truncated", truncated);
-            return data;
-        } catch (Exception e) {
-            String msg = e.getMessage();
-            return e.getClass().getName() + (msg == null ? "" : (": " + msg));
-        }
-    }
-
     public DatasetEntity saveDataset(DatasetRequest request) {
         request.getDatasetSql().forEach(CommonUtil::validateSql);
         long timestamp = System.currentTimeMillis();

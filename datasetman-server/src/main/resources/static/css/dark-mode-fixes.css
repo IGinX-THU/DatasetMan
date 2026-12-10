@@ -285,7 +285,25 @@ html.dark-mode .app-modal-box strong {
   color: #7fb0ff !important;
 }
 html.dark-mode .dialog-content {
-  background: transparent !important;
+  background: #1b1c21 !important;
+}
+/* 数据源管理等的 JS 内联弹窗：h3/p/label/select 写死深色字，暗色下统一覆盖为浅色 */
+html.dark-mode .dialog-content h3 {
+  color: #cfd6e4 !important;
+}
+html.dark-mode .dialog-content p {
+  color: #a8b2c4 !important;
+}
+html.dark-mode .dialog-content p span {
+  color: #ff8a80 !important;
+}
+html.dark-mode .dialog-content label {
+  color: #cfd6e4 !important;
+}
+html.dark-mode .dialog-content select {
+  background: #232327 !important;
+  color: #c6ccd8 !important;
+  border-color: #404046 !important;
 }
 html.dark-mode .dialog-content button,
 html.dark-mode .confirm-dialog button {
@@ -298,3 +316,4 @@ html.dark-mode .confirm-dialog button:hover {
   border-color: #4c89ff !important;
   color: #7fb0ff !important;
 }
+

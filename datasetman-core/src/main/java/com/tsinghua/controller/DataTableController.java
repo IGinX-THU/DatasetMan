@@ -51,6 +51,20 @@ public class DataTableController {
     private CadFileMetaService cadFileMetaService;
 
     /**
+     * SQL 快捷查询：执行只读 SQL（SELECT/SHOW）。
+     * 可解析成表格时返回 {parseable:true, printResult, columns, rows, truncated, sqlType}；
+     * 不可解析（部分 SHOW / 空结果 / 解析错误）时返回 {parseable:false, printResult, sqlType[, parseErrorMsg]}，
+     * 前端以 printResult（IGinX 原始文本输出，等同 SessionExecuteSqlResult.print）兜底渲染。
+     */
+    @ApiOperation("SQL快捷查询")
+    @PostMapping("/querysql")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "SQL快捷查询", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public Result<Object> querySQL(@RequestParam String sql) {
+        return Result.success(dataTableService.querySQL(sql));
+    }
+
+    /**
      * 数据查询
      */
     @ApiOperation("数据查询")

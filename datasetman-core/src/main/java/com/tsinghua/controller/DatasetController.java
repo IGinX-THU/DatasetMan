@@ -73,14 +73,6 @@ public class DatasetController {
         return Result.success(datasetService.testSQL(sql));
     }
 
-    @ApiOperation("SQL快捷查询")
-    @PostMapping("/querysql")
-    @RequirePermission(Permission.READ)
-    @OperationLog(value = "SQL快捷查询", type = OperationLog.OperationType.QUERY, recordResult = false)
-    public Result<Object> querySQL(@RequestParam String sql) {
-        return Result.success(datasetService.querySQL(sql));
-    }
-
     @ApiOperation("保存数据集")
     @PostMapping("/save")
     @RequirePermission(Permission.UPDATE)

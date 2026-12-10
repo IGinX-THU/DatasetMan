@@ -698,9 +698,18 @@
 
 /* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
 :host-context(html.dark-mode) { --nv-line: #3a3b42; }
-:host-context(html.dark-mode) .modal-header, .register-header, .change-password-header, .dialog-header { background: #1e1f24 !important; }
-:host-context(html.dark-mode) .modal-title, .register-title, .change-password-title, .dialog-title { color: #c6ccd8 !important; }
-:host-context(html.dark-mode) .modal-footer, .register-footer, .change-password-footer, .dialog-footer { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .modal-header,
+:host-context(html.dark-mode) .register-header,
+:host-context(html.dark-mode) .change-password-header,
+:host-context(html.dark-mode) .dialog-header { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .modal-title,
+:host-context(html.dark-mode) .register-title,
+:host-context(html.dark-mode) .change-password-title,
+:host-context(html.dark-mode) .dialog-title { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-footer,
+:host-context(html.dark-mode) .register-footer,
+:host-context(html.dark-mode) .change-password-footer,
+:host-context(html.dark-mode) .dialog-footer { background: #1b1c21 !important; }
 :host-context(html.dark-mode) /* 数据网格：细边框 + 紧凑行 + 硬表头，像 Navicat 结果网格 */
 .data-table, .table { border: 1px solid #3a3b42 !important; }
 :host-context(html.dark-mode) .data-table th, .table th { background: #1e1f24 !important; border: 1px solid #3a3b42 !important; color: #c6ccd8 !important; }
