@@ -269,7 +269,15 @@ class FileSystemBrowser extends HTMLElement {
                 fileName = filePath;
             }
         }
-        
+
+        // session print 回退：后端对「非文件数据」改用 session 执行 SQL，
+        // 把 IGinX 原始 print 以 text/plain 二进制流返回。这里强制按 .txt 文本预览，
+        // 复用已有的文本预览/下载能力（文件名 query_result.txt）。
+        const isPrintFallback = !!(blob && blob.type && blob.type.indexOf('text/plain') >= 0);
+        if (isPrintFallback) {
+            fileName = 'query_result.txt';
+        }
+
         // 根据文件后缀判断文件类型
         const fileExtension = fileName.split('.').pop().toLowerCase();
         const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'tif', 'tiff', 'webp', 'svg', 'ico'];

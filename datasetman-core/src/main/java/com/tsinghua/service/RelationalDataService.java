@@ -135,8 +135,8 @@ public class RelationalDataService {
                 records = new ArrayList<>();
             }
 
-            // Client 方式无 session，原始文本输出用 IginXTable.toString()
-            return new TableDto(columns, records, table.toString());
+            // Client 方式无 session：按 IGinXTable 原始二维表结构逐行打印成文本（表头+数据行）
+            return new TableDto(columns, records, ConvertUtil.formatIginXTable(table));
         } catch (Exception e) {
             log.error("Client方式查询也失败", e);
             return new TableDto(new ArrayList<>(), new ArrayList<>(), "");

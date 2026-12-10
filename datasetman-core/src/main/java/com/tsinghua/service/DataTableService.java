@@ -43,6 +43,16 @@ public class DataTableService {
 
     private static final String KEY = "key";
 
+    /** 文件视图可识别的文件扩展名（与前端 file-system-browser.js 保持一致） */
+    private static final Set<String> FILE_EXTENSIONS = new HashSet<>(Arrays.asList(
+            "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "svg", "ico",
+            "mp4", "avi", "mov", "mkv", "webm", "flv", "wmv",
+            "mp3", "wav", "ogg", "flac", "aac", "m4a",
+            "txt", "csv", "json", "xml", "html", "htm", "md", "log", "css", "js", "java", "py", "sql",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "dxf", "stl", "msh", "pmdb", "prt", "step", "stp", "iges", "igs"
+    ));
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
@@ -196,8 +206,8 @@ public class DataTableService {
             return queryDataBySql(request);
         }
 
-        // Client 方式无 session，原始文本输出用 IginXTable.toString()
-        return new TableDto(columns, resultSet, table == null ? "" : table.toString());
+        // Client 方式无 session：按 IGinXTable 原始二维表结构逐行打印成文本（表头+数据行）
+        return new TableDto(columns, resultSet, ConvertUtil.formatIginXTable(table));
     }
 
     /** 当Client方式查询失败时，使用SQL方式作为fallback */
@@ -580,10 +590,97 @@ public class DataTableService {
             response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate");
             response.setHeader(HttpHeaders.PRAGMA, "no-cache");
             response.setHeader(HttpHeaders.EXPIRES, "0");
-            streamFileBytes(request.getPaths(), response.getOutputStream());
+            // 先按路径末段扩展名判断是否为真文件：文件路径形如 file_system.fs.video.zkfdv4.mp4，
+            // 末段是扩展名；而测点/普通列路径末段是列名（如 ENGINE_NO、FAULT_DATE），
+            // 它们的值在 IGinX 里也是 byte[]，不能再被误当文件字节返回。
+            boolean looksLikeFile = looksLikeFileData(request.getPaths());
+            boolean hasFileData = looksLikeFile && streamFileBytes(request.getPaths(), response.getOutputStream());
+            if (!hasFileData) {
+                // 路径不是文件，或 Client 方式没取到任何 byte[] chunk：回退用 session 执行等价 SQL，
+                // 把 IGinX 原始 print 文本转成二进制流返回（响应标记 text/plain，前端按文本预览）。
+                log.info("非文件数据（looksLikeFile={}），回退 session 查询 print, paths: {}", looksLikeFile, request.getPaths());
+                String printResult;
+                try {
+                    printResult = queryPrintBySession(request);
+                } catch (Exception ex) {
+                    log.error("session print 回退查询失败", ex);
+                    printResult = "查询失败: " + ex.getMessage();
+                }
+                if (printResult == null) {
+                    printResult = "";
+                }
+                byte[] printBytes = printResult.getBytes(StandardCharsets.UTF_8);
+                response.setHeader("X-Query-Fallback", "print");
+                response.setContentType("text/plain;charset=UTF-8");
+                response.getOutputStream().write(printBytes);
+                response.getOutputStream().flush();
+                log.info("print 回退输出完成，字节数: {}", printBytes.length);
+            }
         } catch (IOException e) {
             log.error("流式查询失败", e);
             throw new RuntimeException("流式查询失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 判断是否为文件数据路径：最后一个路径段是已知文件扩展名。
+     * 真文件路径形如 file_system.fs.video.zkfdv4.mp4（末段 mp4）或带 \ 分隔的 mp4，
+     * 而普通测点路径末段是列名（ENGINE_NO、FAULT_DATE 等），不在扩展名集合内。
+     * 多个路径时，只要有一个是文件扩展名即视为文件查询。
+     */
+    private boolean looksLikeFileData(Collection<String> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return false;
+        }
+        for (String path : paths) {
+            if (path == null || path.isEmpty()) {
+                continue;
+            }
+            // 统一分隔符，取最后一段
+            String normalized = path.replace('\\', '/').replace('.', '/');
+            String[] segments = normalized.split("/");
+            if (segments.length == 0) {
+                continue;
+            }
+            String last = segments[segments.length - 1].trim().toLowerCase(Locale.ROOT);
+            if (FILE_EXTENSIONS.contains(last)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 非文件数据回退：用 session 执行等价 SQL，返回 IGinX 原始 print 文本 */
+    private String queryPrintBySession(DataQueryRequest request) {
+        String tablePrefix = extractCommonPrefix(request.getPaths());
+        List<String> suffixPaths = new ArrayList<>();
+        for (String path : request.getPaths()) {
+            if (path.startsWith(tablePrefix + ".")) {
+                suffixPaths.add(path.substring((tablePrefix + ".").length()));
+            } else {
+                suffixPaths.add(path);
+            }
+        }
+        String selectClause = suffixPaths.isEmpty() ? "*" : String.join(", ", suffixPaths);
+        String sql = "SELECT " + selectClause + " FROM " + tablePrefix + ";";
+        log.info("非文件数据回退 SQL: {}", sql);
+        try {
+            SessionExecuteSqlResult res = iginxSession.executeSql(sql);
+            String print;
+            try {
+                print = res.getResultInString(true, "ms");
+            } catch (Exception ex) {
+                log.warn("getResultInString 失败: {}", ex.getMessage());
+                print = null;
+            }
+            if (print == null || print.isEmpty()) {
+                String err = res.getParseErrorMsg();
+                print = (err != null && !err.isEmpty()) ? err : "";
+            }
+            return print;
+        } catch (Exception e) {
+            log.error("session 回退查询执行失败, sql: {}", sql, e);
+            return "查询失败: " + e.getMessage();
         }
     }
 
@@ -599,7 +696,7 @@ public class DataTableService {
     /**
      * 文件数据视图同款查询：SimpleQuery 流式取出 byte[] chunk，按顺序写入输出流。
      */
-    public void streamFileBytes(Collection<String> paths, OutputStream outputStream) {
+    public boolean streamFileBytes(Collection<String> paths, OutputStream outputStream) {
         QueryClient queryClient = iginxClient.getQueryClient();
         Set<String> measurementPaths = new HashSet<>(paths);
         long startKey = 0L;
@@ -643,8 +740,8 @@ public class DataTableService {
 
         consumerThread.start();
 
+        final long[] writtenBytes = {0};
         try {
-            final long[] writtenBytes = {0};
             byte[] data;
             while (true) {
                 data = queue.poll(1, java.util.concurrent.TimeUnit.SECONDS);
@@ -667,6 +764,8 @@ public class DataTableService {
             log.error("写入文件字节失败", e);
             throw new RuntimeException("文件数据读取失败: " + e.getMessage(), e);
         }
+        // 是否真正取到了文件数据（byte[] chunk）；没取到时调用方回退到 session print
+        return writtenBytes[0] > 0;
     }
 
 }

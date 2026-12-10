@@ -2,6 +2,10 @@ package com.tsinghua.util;
 
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.session_v2.query.IginXColumn;
+import cn.edu.tsinghua.iginx.session_v2.query.IginXHeader;
+import cn.edu.tsinghua.iginx.session_v2.query.IginXRecord;
+import cn.edu.tsinghua.iginx.session_v2.query.IginXTable;
 import cn.edu.tsinghua.iginx.session_v2.write.Point;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -516,6 +520,50 @@ public class ConvertUtil {
             records.add(rs);
         });
         return records;
+    }
+
+    /**
+     * 按 IGinXTable 原始二维表结构逐行打印成文本（表头 + 若干数据行，制表符分隔）。
+     * 与 SessionExecuteSqlResult.getResultInString 的原始输出无关，用于替代
+     * IginXTable.toString() 作为 Client 查询路径的 printResult。
+     */
+    public static String formatIginXTable(IginXTable table) {
+        if (table == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        IginXHeader header = table.getHeader();
+        if (header == null) {
+            return "";
+        }
+        if (header.hasTimestamp()) {
+            sb.append("Time\t");
+        }
+        for (IginXColumn column : header.getColumns()) {
+            sb.append(column.getName()).append('\t');
+        }
+        sb.append(System.lineSeparator());
+
+        List<IginXRecord> records = table.getRecords();
+        if (records != null) {
+            for (IginXRecord record : records) {
+                if (header.hasTimestamp()) {
+                    sb.append(record.getKey());
+                }
+                for (IginXColumn column : header.getColumns()) {
+                    Object value = record.getValue(column.getName());
+                    if (value instanceof byte[]) {
+                        byte[] bytes = (byte[]) value;
+                        sb.append(isValidUtf8(bytes) ? bytesToString(bytes) : bytesToBase64(bytes));
+                    } else {
+                        sb.append(value == null ? "" : value);
+                    }
+                    sb.append('\t');
+                }
+                sb.append(System.lineSeparator());
+            }
+        }
+        return sb.toString();
     }
 
 }
