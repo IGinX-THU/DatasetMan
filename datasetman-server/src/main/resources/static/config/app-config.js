@@ -175,6 +175,9 @@ window.AppConfig = {
         // 知识图谱相关
         knowledgeGraph: {
             upload: '/api/knowledge-graph/upload',
+            uploadChunk: '/api/knowledge-graph/upload-chunk',
+            importChunks: '/api/knowledge-graph/import-chunks',
+            importStatus: '/api/knowledge-graph/import-status',
             query: '/api/knowledge-graph/query',
             count: '/api/knowledge-graph/count',
             'validate-name': '/api/knowledge-graph/validate-name',

@@ -3,10 +3,15 @@ package com.tsinghua.controller;
 import com.tsinghua.auth.annotation.OperationLog;
 import com.tsinghua.auth.annotation.RequirePermission;
 import com.tsinghua.auth.enums.Permission;
+import com.tsinghua.dto.GraphChunkImportRequest;
+import com.tsinghua.dto.GraphImportPathRequest;
+import com.tsinghua.dto.GraphImportTaskStatus;
+import com.tsinghua.dto.GraphQueryRequest;
 import com.tsinghua.dto.KnowledgeGraphQueryRequest;
 import com.tsinghua.dto.KnowledgeGraphUploadRequest;
 import com.tsinghua.entity.KnowledgeGraphEntity;
 import com.tsinghua.model.Result;
+import com.tsinghua.service.GraphQueryService;
 import com.tsinghua.service.KnowledgeGraphService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
@@ -14,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
@@ -31,12 +37,53 @@ public class KnowledgeGraphController {
     @Autowired
     private KnowledgeGraphService knowledgeGraphService;
 
+    @Autowired
+    private GraphQueryService graphQueryService;
+
     @ApiOperation("上传知识图谱（节点/关系CSV经LOAD导入knowledge_graphs.<图谱名称>.nodes/.edges）")
     @PostMapping("/upload")
     @RequirePermission(Permission.CREATE)
     @OperationLog(value = "上传知识图谱", type = OperationLog.OperationType.CREATE)
     public Result<KnowledgeGraphEntity> uploadGraph(@Validated @RequestBody KnowledgeGraphUploadRequest request) {
         return Result.success(knowledgeGraphService.uploadGraph(request));
+    }
+
+    @ApiOperation("大图导入（服务端本地CSV路径流式导入，百万顶点/千万边量级）")
+    @PostMapping("/import-path")
+    @RequirePermission(Permission.CREATE)
+    @OperationLog(value = "大图导入", type = OperationLog.OperationType.CREATE)
+    public Result<KnowledgeGraphEntity> importGraphFromPath(@Validated @RequestBody GraphImportPathRequest request) {
+        return Result.success(knowledgeGraphService.uploadGraphFromPath(request));
+    }
+
+    @ApiOperation("接收知识图谱CSV分片（前端按16MB切片流式上传，落盘到服务端临时目录，避免浏览器整文件读内存）")
+    @PostMapping("/upload-chunk")
+    @RequirePermission(Permission.CREATE)
+    public Result<Map<String, Object>> uploadChunk(
+            @RequestParam("uploadId") String uploadId,
+            @RequestParam("fileType") String fileType,
+            @RequestParam("chunkIndex") int chunkIndex,
+            @RequestPart("chunk") MultipartFile chunk) {
+        return Result.success(knowledgeGraphService.receiveChunk(uploadId, fileType, chunkIndex, chunk));
+    }
+
+    @ApiOperation("分片上传完成：异步合并节点/边CSV并导入，立即返回taskId供轮询进度")
+    @PostMapping("/import-chunks")
+    @RequirePermission(Permission.CREATE)
+    @OperationLog(value = "分片导入知识图谱", type = OperationLog.OperationType.CREATE)
+    public Result<GraphImportTaskStatus> importChunks(@Validated @RequestBody GraphChunkImportRequest request) {
+        return Result.success(knowledgeGraphService.startImportChunks(request));
+    }
+
+    @ApiOperation("查询异步分片导入任务进度（阶段、百分比、结果或错误）")
+    @GetMapping("/import-status")
+    @RequirePermission(Permission.CREATE)
+    public Result<GraphImportTaskStatus> importStatus(@RequestParam("taskId") String taskId) {
+        GraphImportTaskStatus status = knowledgeGraphService.getImportTaskStatus(taskId);
+        if (status == null) {
+            return Result.error("导入任务不存在或已过期，请重新导入");
+        }
+        return Result.success(status);
     }
 
     @ApiOperation("分页查询知识图谱")
@@ -97,5 +144,23 @@ public class KnowledgeGraphController {
             return Result.success(knowledgeGraphService.getGraphDataFull(name));
         }
         return Result.success(knowledgeGraphService.getGraphData(name, nodeOffset, nodeLimit));
+    }
+
+    @ApiOperation("IGinX SQL 图查询（仿 Neo4j 写查询出图：单表 SELECT，自动补齐关联点边，结果供 Sigma 渲染）")
+    @PostMapping("/query-graph")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "IGinX SQL 图查询", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public Result<Map<String, Object>> queryGraph(@Validated @RequestBody GraphQueryRequest request) {
+        int limit = request.getLimit() != null ? request.getLimit() : 20000;
+        return Result.success(graphQueryService.query(request.getName(), request.getSql(), limit));
+    }
+
+    @ApiOperation("IGinX 多表 SQL 查询（支持 JOIN/CTE/UNION，用于验证文档 Cypher 的等价 SQL）")
+    @PostMapping("/query-multi")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "IGinX 多表 SQL 查询", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public Result<Map<String, Object>> queryMulti(@Validated @RequestBody GraphQueryRequest request) {
+        int limit = request.getLimit() != null ? request.getLimit() : 1000;
+        return Result.success(graphQueryService.queryMulti(request.getName(), request.getSql(), limit));
     }
 }

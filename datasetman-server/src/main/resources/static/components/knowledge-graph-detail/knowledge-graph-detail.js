@@ -197,6 +197,93 @@ class KnowledgeGraphDetail extends HTMLElement {
                     cursor: not-allowed;
                 }
 
+                /* IGinX SQL 查询面板（仿 Neo4j Browser：写查询 → 出图），常驻显示 */
+                .query-panel {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 8px 20px;
+                    background: #f8fafc;
+                    border-bottom: 1px solid #e8ecf3;
+                }
+
+                .query-panel textarea {
+                    flex: 1;
+                    min-width: 0;
+                    resize: none;
+                    height: 34px;
+                    padding: 7px 10px;
+                    border: 1px solid #d1d5db;
+                    border-radius: 4px;
+                    font-family: Consolas, Monaco, 'Courier New', monospace;
+                    font-size: 12px;
+                    color: #1f2329;
+                    line-height: 18px;
+                }
+
+                .query-panel textarea:focus {
+                    outline: none;
+                    border-color: #4c89ff;
+                }
+
+                .query-result-meta {
+                    font-size: 11px;
+                    color: #6b7280;
+                    white-space: nowrap;
+                }
+
+                .query-result-meta.error { color: #e8684a; }
+                .query-result-meta.ok { color: #16a34a; }
+
+                .query-mode-select {
+                    height: 34px;
+                    border: 1px solid #d1d5db;
+                    border-radius: 4px;
+                    font-size: 12px;
+                    color: #1f2329;
+                    background: #fff;
+                    padding: 0 6px;
+                }
+
+                .query-table-wrap {
+                    display: none;
+                    position: absolute;
+                    left: 20px; right: 20px; top: 48px; bottom: 20px;
+                    background: #fff;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 6px;
+                    overflow: auto;
+                    z-index: 30;
+                    box-shadow: 0 4px 16px rgba(0,0,0,.08);
+                }
+                .query-table-wrap.open { display: block; }
+                .query-table-wrap table {
+                    border-collapse: collapse;
+                    font-size: 12px;
+                    font-family: Consolas, Monaco, 'Courier New', monospace;
+                    width: 100%;
+                }
+                .query-table-wrap th, .query-table-wrap td {
+                    border: 1px solid #e8ecf3;
+                    padding: 4px 8px;
+                    text-align: left;
+                    white-space: nowrap;
+                }
+                .query-table-wrap th {
+                    position: sticky; top: 0;
+                    background: #f1f5f9;
+                    color: #334155;
+                    z-index: 1;
+                }
+                .query-table-close {
+                    position: sticky; top: 0; left: 0;
+                    float: right;
+                    border: none; background: #f1f5f9;
+                    color: #64748b; cursor: pointer;
+                    font-size: 14px; line-height: 20px;
+                    padding: 0 8px;
+                }
+
                 .tool-btn[hidden] { display: none; }
 
                 /* 层级标签是手动切换按钮：与 .tool-btn 同款边框/白底，一眼可辨可点 */
@@ -587,7 +674,21 @@ class KnowledgeGraphDetail extends HTMLElement {
                     <button type="button" class="mode-label" id="modeLabel" title="点击切换到全图概览">力导子图 · G6 ⇄</button>
                 </div>
 
+                <div class="query-panel" id="queryPanel">
+                    <textarea id="querySql" spellcheck="false" placeholder="SELECT * FROM knowledge_graphs.图谱名.nodes WHERE label = '部件' LIMIT 20000"></textarea>
+                    <select class="query-mode-select" id="queryMode" title="结果呈现方式">
+                        <option value="graph">出图</option>
+                        <option value="table">表格(多表SQL)</option>
+                    </select>
+                    <button type="button" class="tool-btn primary" id="queryRunBtn">运行</button>
+                    <span class="query-result-meta" id="queryMeta"></span>
+                </div>
+
                 <div class="main-area">
+                    <div class="query-table-wrap" id="queryTableWrap">
+                        <button type="button" class="query-table-close" id="queryTableClose" title="关闭表格">×</button>
+                        <div id="queryTableContent"></div>
+                    </div>
                     <div class="graph-wrap" data-mode="subgraph">
                         <div id="graphContainer"></div>
                         <div id="overviewContainer"></div>
@@ -689,6 +790,17 @@ class KnowledgeGraphDetail extends HTMLElement {
         $('#searchInput')?.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') this.focusSearch();
         });
+        // 仿 Neo4j 查询：输入框常驻显示，Ctrl+Enter 或"运行"执行 IGinX SQL
+        $('#queryRunBtn')?.addEventListener('click', () => this.runGraphQuery());
+        $('#querySql')?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                this.runGraphQuery();
+            }
+        });
+        $('#queryTableClose')?.addEventListener('click', () => {
+            $('#queryTableWrap')?.classList.remove('open');
+        });
         // 右下角属性面板折叠/展开
         $('#propsPanelToggle')?.addEventListener('click', () => {
             const panel = $('#propsPanel');
@@ -738,6 +850,59 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
+     * 概览数据按需加载：初始子图只有 sample 小样本（150 节点），
+     * 首次进入概览时请求大样本（分层抽样，2 万节点量级）并与现有缓存合并：
+     * 节点按 id 去重、边去重、邻接索引增量维护。之后「返回子图/再次进概览」直接复用缓存。
+     */
+    async ensureOverviewData() {
+        const TARGET_SIZE = 20000;
+        const MIN_NODES_BEFORE_FETCH = 2000;
+        if (this.allNodes && this.allNodes.length >= MIN_NODES_BEFORE_FETCH) {
+            return; // 缓存已足够（已加载过概览数据）
+        }
+        this.showLoading('正在加载全图概览数据...');
+        let result;
+        try {
+            result = await window.AppConfig.get('knowledgeGraph', 'sample', {
+                name: this.graphName,
+                size: TARGET_SIZE
+            });
+        } finally {
+            this.hideLoading();
+        }
+        if (result.code !== 200 || !result.data) {
+            throw new Error(result.message || '加载概览数据失败');
+        }
+        const d = result.data;
+        const nodeById = this.nodeById || new Map();
+        const newNodes = (d.nodes || []).filter(n => {
+            const k = String(n.id);
+            if (nodeById.has(k)) return false;
+            nodeById.set(k, n);
+            return true;
+        });
+        const edgeKey = (e) => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`;
+        const edgeSeen = new Set((this.allEdges || []).map(edgeKey));
+        const adjacency = this.adjacency || new Map();
+        const newEdges = (d.edges || []).filter(e => {
+            const k = edgeKey(e);
+            if (edgeSeen.has(k)) return false;
+            edgeSeen.add(k);
+            const src = String(e.source), dst = String(e.target);
+            if (adjacency.has(src)) adjacency.get(src).push(e); else adjacency.set(src, [e]);
+            if (adjacency.has(dst)) adjacency.get(dst).push(e); else adjacency.set(dst, [e]);
+            return true;
+        });
+        this.allNodes = (this.allNodes || []).concat(newNodes);
+        this.allEdges = (this.allEdges || []).concat(newEdges);
+        this.nodeById = nodeById;
+        this.adjacency = adjacency;
+        this.loadedNodeCount = this.allNodes.length;
+        this.hasMore = (d.hasMore !== false) && this.allNodes.length < (d.totalNodes || this.allNodes.length);
+        this.updateStats();
+    }
+
+    /**
      * 切换到「全图概览」：把首屏已缓存的全量 nodes/edges 交给 Sigma.js 一次性渲染。
      * G6 实例不销毁，仅隐藏画布，「返回子图」时直接恢复原有布局与展开状态。
      */
@@ -745,6 +910,15 @@ class KnowledgeGraphDetail extends HTMLElement {
         if (this.viewMode === 'overview' || this._switching) return;
         if (!this.allNodes || !this.allNodes.length) {
             this.showMessage('暂无可概览的图数据');
+            return;
+        }
+        // LOD：概览数据按需加载。初始子图只有抽样小样本，首次进入概览时
+        // 再请求大样本（分层抽样 2 万节点量级）并与现有缓存合并，之后复用
+        try {
+            await this.ensureOverviewData();
+        } catch (error) {
+            console.error('加载全图概览数据失败:', error);
+            this.showMessage('加载全图概览数据失败: ' + error.message);
             return;
         }
         const Overview = window.KnowledgeGraphOverview;
@@ -829,6 +1003,131 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.showMessage('全图概览渲染失败: ' + error.message);
         } finally {
             this._switching = false;
+        }
+    }
+
+    /**
+     * 仿 Neo4j 查询：把查询框里的 IGinX SQL 交给后端执行，结果用 Sigma WebGL 全图概览渲染。
+     * 后端会把单表 SELECT 的命中结果自动补齐关联点/边，前端只需把 nodes/edges 喂给 Overview。
+     */
+    async runGraphQuery() {
+        if (this._queryBusy) return;
+        const sql = (this.shadowRoot.querySelector('#querySql')?.value || '').trim();
+        const meta = this.shadowRoot.querySelector('#queryMeta');
+        if (!sql) {
+            if (meta) { meta.textContent = '请输入查询语句'; meta.className = 'query-result-meta error'; }
+            return;
+        }
+        if (!this.graphName) {
+            if (meta) { meta.textContent = '请先打开一张图谱'; meta.className = 'query-result-meta error'; }
+            return;
+        }
+
+        this._queryBusy = true;
+        const btn = this.shadowRoot.querySelector('#queryRunBtn');
+        if (btn) { btn.disabled = true; btn.textContent = '运行中'; }
+        if (meta) { meta.textContent = '查询中...'; meta.className = 'query-result-meta'; }
+        this.showLoading('正在执行 IGinX 查询...');
+        await new Promise(resolve => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(); } };
+            requestAnimationFrame(finish);
+            setTimeout(finish, 24);
+        });
+
+        try {
+            const mode = (this.shadowRoot.querySelector('#queryMode')?.value || 'graph');
+            const t0 = performance.now();
+            const result = mode === 'table'
+                ? await window.AppConfig.post('knowledgeGraph', 'query-multi', {
+                    name: this.graphName, sql: sql, limit: 1000
+                })
+                : await window.AppConfig.post('knowledgeGraph', 'query-graph', {
+                    name: this.graphName, sql: sql, limit: 20000
+                });
+            const wallMs = Math.round(performance.now() - t0);
+            if (result.code !== 200 || !result.data) {
+                throw new Error(result.message || '图查询失败');
+            }
+            const data = result.data;
+            const serverMs = Number(data.elapsedMs) || 0;
+
+            // 表格模式：把多表 SQL 的原始行列渲染成 HTML 表格（验证 Cypher→SQL 等价性用）
+            if (mode === 'table') {
+                const cols = data.columns || [];
+                const rows = data.rows || [];
+                if (meta) {
+                    meta.textContent = `${rows.length} 行 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                    meta.className = 'query-result-meta ok';
+                }
+                const esc = (v) => String(v == null ? '' : v)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                let html = '<table><thead><tr>';
+                cols.forEach(c => { html += '<th>' + esc(c) + '</th>'; });
+                html += '</tr></thead><tbody>';
+                rows.forEach(row => {
+                    html += '<tr>';
+                    cols.forEach(c => {
+                        const v = row[c];
+                        html += '<td>' + esc(v instanceof Object ? JSON.stringify(v) : v) + '</td>';
+                    });
+                    html += '</tr>';
+                });
+                html += '</tbody></table>';
+                const content = this.shadowRoot.querySelector('#queryTableContent');
+                if (content) content.innerHTML = html;
+                this.shadowRoot.querySelector('#queryTableWrap')?.classList.add('open');
+                this.hideLoading();
+                return;
+            }
+
+            const nodes = data.nodes || [];
+            const edges = data.edges || [];
+
+            // 结果元数据：服务端执行耗时 + 端到端耗时（含传输/渲染前）
+            if (meta) {
+                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                meta.className = 'query-result-meta ok';
+            }
+
+            if (!nodes.length) {
+                this.showMessage('查询未命中任何节点');
+                this.hideLoading();
+                return;
+            }
+
+            // 查询结果替换当前内存数据，然后用 Sigma 全图概览渲染（2 万+ 点边一次渲染）
+            this.allNodes = nodes;
+            this.allEdges = edges;
+            this.nodeById = new Map(nodes.map(n => [String(n.id), n]));
+            this.adjacency = new Map();
+            edges.forEach(e => {
+                const s = String(e.source), t = String(e.target);
+                if (!this.adjacency.has(s)) this.adjacency.set(s, []);
+                if (!this.adjacency.has(t)) this.adjacency.set(t, []);
+                this.adjacency.get(s).push(e);
+                this.adjacency.get(t).push(e);
+            });
+            this.totalNodes = nodes.length;
+            this.totalEdges = edges.length;
+            this.updateStats();
+            this.renderLegend();
+
+            // 复用概览实例：destroy 后用同一容器重建，确保拿到查询结果的全新数据
+            this.destroyOverview();
+            await this.enterOverview();
+            if (meta) {
+                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                meta.className = 'query-result-meta ok';
+            }
+        } catch (error) {
+            console.error('IGinX 图查询失败:', error);
+            if (meta) { meta.textContent = (error.message || '查询失败').slice(0, 120); meta.className = 'query-result-meta error'; }
+            this.showMessage('查询失败: ' + error.message);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '运行'; }
+            this._queryBusy = false;
+            this.hideLoading();
         }
     }
 
@@ -1352,11 +1651,12 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.resetPropsPanel();
 
         try {
-            // 一次全量查询（节点表+关系表各查一次），渲染在客户端截取的连通子图上
+            // LOD：初始只拉分层抽样小图（key 范围查询，秒级）；全图概览数据
+            // 在用户缩放到概览时由 ensureOverviewData() 按需加载并合并缓存
             this.showLoading('正在加载知识图谱...');
-            const result = await window.AppConfig.get('knowledgeGraph', 'data', {
+            const result = await window.AppConfig.get('knowledgeGraph', 'sample', {
                 name,
-                mode: 'full'
+                size: 150
             });
             if (result.code !== 200 || !result.data) {
                 throw new Error(result.message || '查询图数据失败');

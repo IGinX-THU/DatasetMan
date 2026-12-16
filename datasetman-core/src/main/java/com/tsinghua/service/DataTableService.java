@@ -38,7 +38,16 @@ import java.util.*;
 @Service
 public class DataTableService {
 
-    private static final int CHUNK_SIZE = 1024 * 1024; // 1MB，与源码一致
+    /**
+     * 上传分块大小。IGinX 服务端 uploadFileChunk 仅做 RandomAccessFile.seek(offset)+write(data)，
+     * 无块大小/offset 对齐约束，LOAD 阶段读取的是拼接后的完整文件，因此可调大以减少 RPC 次数。
+     * 千万边 CSV 约 780MB：1MB 需约 780 次同步 RPC（每次都要开关文件），8MB 只需约 98 次。
+     * 保持远低于 thrift 默认消息上限，兼顾吞吐与安全。
+     */
+    private static final int CHUNK_SIZE = 8 * 1024 * 1024; // 8MB
+
+    /** 每上传 1 块上报一次进度（8MB 粒度，回调开销可忽略） */
+    private static final int PROGRESS_REPORT_CHUNKS = 1;
 
     private static final String KEY = "key";
 
@@ -259,25 +268,46 @@ public class DataTableService {
      * @param keyColumn CSV 中作为 key 的列名，null 表示使用 CSV 第一列或自动生成
      */
     public Long importCsvFile(Path csvFilePath, String targetPath, String uploadedFileName, String owner, String keyColumn) throws Exception {
+        return importCsvFile(csvFilePath, targetPath, uploadedFileName, owner, keyColumn, null);
+    }
+
+    /**
+     * 公用CSV导入方法（支持指定 key 列与进度回调）
+     * @param keyColumn CSV 中作为 key 的列名，null 表示使用 CSV 第一列或自动生成
+     * @param progress  可选进度回调，按已上传字节数上报；null 表示不上报（保持原有行为）
+     */
+    public Long importCsvFile(Path csvFilePath, String targetPath, String uploadedFileName, String owner,
+                             String keyColumn, CsvImportProgress progress) throws Exception {
 
         // 1. 解析命令并获取服务端准备的状态/路径（如果需要）
-        log.info("开始导入csv文件，csvFilePath：{}, targetPath:{}, uploadedFileName:{}, keyColumn:{}", csvFilePath, targetPath, uploadedFileName, keyColumn);
+        // IGinX 服务端 uploadFileChunk 是 RandomAccessFile 覆盖写、不截断：同名旧文件比新文件长时，
+        // 尾部残留旧字节，LOAD 会读到半行/旧行报 "The paths' size doesn't match csv data"。
+        // IGinX 客户端没有删除文件 API（Files.delete 仅在 LOAD 成功后由服务端执行），
+        // 因此远端文件名一律唯一化；LOAD 成功后由 IGinX 自动清理。
+        String remoteName = buildUniqueRemoteName(uploadedFileName);
+        log.info("开始导入csv文件，csvFilePath：{}, targetPath:{}, uploadedFileName:{}, remoteName:{}, keyColumn:{}",
+                csvFilePath, targetPath, uploadedFileName, remoteName, keyColumn);
 
         // 2. 构建LOAD DATA SQL语句
         String sql;
         if (keyColumn != null && !keyColumn.trim().isEmpty()) {
             sql = String.format("LOAD DATA FROM INFILE '%s' AS CSV INTO %s set key '%s';",
-                    uploadedFileName, targetPath, keyColumn.trim());
+                    remoteName, targetPath, keyColumn.trim());
         } else {
             sql = String.format("LOAD DATA FROM INFILE '%s' AS CSV INTO %s;",
-                    uploadedFileName, targetPath);
+                    remoteName, targetPath);
         }
 
-        // 3. 分块读取临时文件并上传
+        // 3. 分块读取临时文件并上传（每 PROGRESS_REPORT_CHUNKS 块上报一次，回调开销可忽略）
+        long fileSize = Files.size(csvFilePath);
+        if (progress != null) {
+            progress.update("上传CSV分块", 0, fileSize);
+        }
         try (RandomAccessFile raf = new RandomAccessFile(csvFilePath.toFile(), "r")) {
             long offset = 0;
             byte[] buffer = new byte[CHUNK_SIZE];
             int bytesRead;
+            int blockCount = 0;
             while ((bytesRead = raf.read(buffer)) != -1) {
                 byte[] dataToSend;
                 if (bytesRead < CHUNK_SIZE) {
@@ -287,16 +317,39 @@ public class DataTableService {
                     dataToSend = buffer;
                 }
                 ByteBuffer data = ByteBuffer.wrap(dataToSend);
-                FileChunk chunk = new FileChunk(uploadedFileName, offset, data, bytesRead);
+                FileChunk chunk = new FileChunk(remoteName, offset, data, bytesRead);
                 iginxSession.uploadFileChunk(chunk); // 关键步骤：上传文件块
                 offset += bytesRead;
+                blockCount++;
+                if (progress != null && (blockCount % PROGRESS_REPORT_CHUNKS == 0)) {
+                    progress.update("上传CSV分块", offset, fileSize);
+                }
+            }
+            if (progress != null) {
+                progress.update("上传CSV分块", offset, fileSize);
             }
         }
 
-        // 4. 所有块上传完成后，执行导入SQL
-        Pair<List<String>, Long> result = iginxSession.executeLoadCSV(sql, uploadedFileName);
+        // 4. 所有块上传完成后，执行导入SQL（服务端解析 LOAD 也可能很慢，单独标记阶段）
+        if (progress != null) {
+            progress.update("执行LOAD DATA", fileSize, fileSize);
+        }
+        Pair<List<String>, Long> result = iginxSession.executeLoadCSV(sql, remoteName);
+        if (progress != null) {
+            progress.update("LOAD DATA完成", fileSize, fileSize);
+        }
         dataPermissionService.saveTablePrefix(targetPath, false, owner);
         return result.v;
+    }
+
+    /** 远端文件名唯一化：原名_纳秒36进制.扩展名，避免覆盖写残留与并发导入互踩 */
+    private String buildUniqueRemoteName(String original) {
+        String unique = Long.toString(System.nanoTime(), 36);
+        int dot = original.lastIndexOf('.');
+        if (dot > 0) {
+            return original.substring(0, dot) + "_" + unique + original.substring(dot);
+        }
+        return original + "_" + unique;
     }
 
     public void exportData(DataQueryRequest request, HttpServletResponse response) {

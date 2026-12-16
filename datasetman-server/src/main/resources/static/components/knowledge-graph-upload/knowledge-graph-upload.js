@@ -2,11 +2,17 @@
  * 知识图谱上传组件（弹窗形式，参考模型/算法上传的交互）
  * - 弹窗展示，不占用工作区
  * - 节点/边文件支持点击选择或拖拽上传（.csv，文件名不限）
+ * - 采用浏览器分片上传：按 CHUNK_SIZE 切片流式 POST，服务端落盘合并后 LOAD DATA，
+ *   浏览器不读取整文件、不做 Base64，百万顶点/千万边也不会撑爆页面
  * - 图谱名称实时存在检测
- * - 对齐创建数据集的导入模式：文件读取为Base64后随JSON提交
  * - 上传成功后派发 knowledge-graph-uploaded 事件（main.js刷新右侧知识图谱面板）
  */
 class KnowledgeGraphUpload extends HTMLElement {
+    // 单片大小 32MB：741MB 边文件约 23 片，浏览器内存仍恒定（后端单片上限 64MB）
+    static get CHUNK_SIZE() { return 32 * 1024 * 1024; }
+    // 并行上传分片数：4 路并发，兼顾速度与连接数
+    static get PARALLEL_UPLOADS() { return 4; }
+
     constructor() {
         super();
         this.nameExists = false;
@@ -14,8 +20,6 @@ class KnowledgeGraphUpload extends HTMLElement {
         this._nameCheckTimer = null;
         this.pendingNodesFile = null;
         this.pendingEdgesFile = null;
-        this.pendingNodesBase64 = null;
-        this.pendingEdgesBase64 = null;
         this.attachShadow({ mode: 'open' });
     }
 
@@ -407,6 +411,16 @@ class KnowledgeGraphUpload extends HTMLElement {
                                     <div class="file-hint">仅支持 .csv 文件，文件名不限；需含起点/终点列（如 :START_ID / :END_ID），可含 :TYPE 列作为边类型，其余列作为边属性</div>
                                 </div>
                             </div>
+
+                            <div class="modal-form-row">
+                                <label class="modal-label">导入选项</label>
+                                <div class="modal-input-wrapper">
+                                    <div class="path-options" style="display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #5f6b7a;">
+                                        <label style="display: flex; align-items: center; gap: 4px; cursor: pointer;"><input type="checkbox" id="skipEndpointCheck" checked> 跳过端点完整性校验（大图建议勾选）</label>
+                                        <label style="display: flex; align-items: center; gap: 4px; cursor: pointer;"><input type="checkbox" id="cleanBefore" checked> 导入前清理该图谱旧数据（失败重试时必勾，避免脏数据翻倍）</label>
+                                    </div>
+                                </div>
+                            </div>
                         </form>
                     </div>
 
@@ -519,9 +533,11 @@ class KnowledgeGraphUpload extends HTMLElement {
         if (descInput) descInput.value = '';
         this.pendingNodesFile = null;
         this.pendingEdgesFile = null;
-        this.pendingNodesBase64 = null;
-        this.pendingEdgesBase64 = null;
         this.nameExists = false;
+        const skipCheck = $('#skipEndpointCheck');
+        const cleanBefore = $('#cleanBefore');
+        if (skipCheck) skipCheck.checked = true;
+        if (cleanBefore) cleanBefore.checked = true;
         this.updateNameHint('', '');
         this.updateFileChip('nodes');
         this.updateFileChip('edges');
@@ -530,10 +546,8 @@ class KnowledgeGraphUpload extends HTMLElement {
     removeFile(type) {
         if (type === 'nodes') {
             this.pendingNodesFile = null;
-            this.pendingNodesBase64 = null;
         } else {
             this.pendingEdgesFile = null;
-            this.pendingEdgesBase64 = null;
         }
         this.updateFileChip(type);
     }
@@ -585,61 +599,25 @@ class KnowledgeGraphUpload extends HTMLElement {
             this.showMessage('仅支持 .csv 文件', 'error');
             return;
         }
+        // 只记录 File 引用，不在选文件/拖拽时读取内容（真正上传时按 16MB 切片流式 POST）
         if (type === 'nodes') {
             this.pendingNodesFile = file;
-            this.pendingNodesBase64 = null;
         } else {
             this.pendingEdgesFile = file;
-            this.pendingEdgesBase64 = null;
         }
-        // 拖入/选择后立即在拖拽区内读取Base64并展示进度动画，完成后显示文件条
         this.updateFileChip(type);
-        const prefix = type === 'nodes' ? 'nodes' : 'edges';
-        const textEl = this.shadowRoot.querySelector('#' + prefix + 'ReadingText');
-        this.readFileAsBase64(file, (ratio) => {
-            const fill = this.shadowRoot.querySelector('#' + prefix + 'ReadingFill');
-            if (fill) fill.style.width = Math.max(2, Math.round(ratio * 100)) + '%';
-            if (textEl) textEl.textContent = `正在读取 ${Math.round(ratio * 100)}%`;
-        }).then(base64 => {
-            if (type === 'nodes') {
-                this.pendingNodesBase64 = base64;
-            } else {
-                this.pendingEdgesBase64 = base64;
-            }
-            if (textEl) textEl.textContent = '读取完成';
-            this.updateFileChip(type);
-        }).catch(error => {
-            console.error('读取文件失败:', error);
-            if (type === 'nodes') {
-                this.pendingNodesFile = null;
-                this.pendingNodesBase64 = null;
-            } else {
-                this.pendingEdgesFile = null;
-                this.pendingEdgesBase64 = null;
-            }
-            this.showMessage('文件读取失败: ' + error.message, 'error');
-            this.updateFileChip(type);
-        });
     }
 
     updateFileChip(type) {
         const file = type === 'nodes' ? this.pendingNodesFile : this.pendingEdgesFile;
-        const base64 = type === 'nodes' ? this.pendingNodesBase64 : this.pendingEdgesBase64;
         const chip = this.shadowRoot.querySelector('#' + type + 'FileChip');
         const area = this.shadowRoot.querySelector('#' + type + 'DropArea');
         const reading = this.shadowRoot.querySelector('#' + type + 'ReadingProgress');
         const icon = this.shadowRoot.querySelector('#' + type + 'UploadIcon');
         const text = this.shadowRoot.querySelector('#' + type + 'UploadText');
         if (!chip || !area || !reading) return;
-        if (file && !base64) {
-            // 读取中：拖拽区显示进度动画
-            chip.classList.remove('visible');
-            area.style.display = '';
-            reading.classList.add('visible');
-            if (icon) icon.style.display = 'none';
-            if (text) text.style.display = 'none';
-        } else if (file) {
-            // 读取完成：显示文件条
+        if (file) {
+            // 已选文件：显示文件条（内容在提交时分片上传，此处不读文件）
             chip.classList.add('visible');
             this.shadowRoot.querySelector('#' + type + 'FileName').textContent =
                 `${file.name}（${this.formatSize(file.size)}）`;
@@ -682,52 +660,61 @@ class KnowledgeGraphUpload extends HTMLElement {
             return;
         }
         if (this._isSubmitting) return;
-        this._isSubmitting = true;
 
+        this._isSubmitting = true;
         const submitBtn = this.shadowRoot.querySelector('#submitBtn');
         submitBtn.disabled = true;
         submitBtn.textContent = '构建中...';
-        this.showProgress('正在提交数据...', 0, true);
 
-        // 文件已在拖入时预读取（进度动画见拖拽区）；未就绪时兜底读取
+        // 生成本次上传会话ID（后端白名单校验：字母数字下划线横线，8-64位）
+        const uploadId = 'kg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12);
+        const skipEndpointCheck = !!this.shadowRoot.querySelector('#skipEndpointCheck')?.checked;
+        const cleanBefore = !!this.shadowRoot.querySelector('#cleanBefore')?.checked;
+        const nodesFile = this.pendingNodesFile;
+        const edgesFile = this.pendingEdgesFile;
+        const chunkUrl = window.AppConfig.getApiUrl('knowledgeGraph', 'uploadChunk');
+        const importUrl = window.AppConfig.getApiUrl('knowledgeGraph', 'importChunks');
+
         try {
-            let nodesBase64 = this.pendingNodesBase64;
-            if (!nodesBase64) {
-                this.showProgress('正在读取节点文件...', 0, true);
-                nodesBase64 = await this.readFileAsBase64(this.pendingNodesFile);
-            }
-            let edgesBase64 = this.pendingEdgesBase64;
-            if (!edgesBase64) {
-                this.showProgress('正在读取边文件...', 0, true);
-                edgesBase64 = await this.readFileAsBase64(this.pendingEdgesFile);
+            // 总量按字节计算，两个文件合计进度
+            const totalBytes = nodesFile.size + edgesFile.size;
+            let uploadedBytes = 0;
+            const onChunkProgress = (delta) => {
+                uploadedBytes += delta;
+                this.showProgress('正在上传文件...', totalBytes ? uploadedBytes / totalBytes : 0, false);
+            };
+
+            this.showProgress('正在上传文件...', 0, false);
+            const nodesTotal = await this.uploadFileInChunks(chunkUrl, uploadId, 'nodes', nodesFile, onChunkProgress);
+            const edgesTotal = await this.uploadFileInChunks(chunkUrl, uploadId, 'edges', edgesFile, onChunkProgress);
+
+            // 分片全部落盘：提交异步导入任务，立即返回 taskId（不再用几十分钟的同步长连接）
+            this.showProgress('正在启动服务端导入任务...', null, true);
+            const startResult = await this.postJson(importUrl, {
+                name,
+                description,
+                uploadId,
+                nodesFileName: nodesFile.name,
+                edgesFileName: edgesFile.name,
+                nodesTotal,
+                edgesTotal,
+                skipEndpointCheck,
+                cleanBefore
+            }, 60 * 1000);
+            if (!startResult || !(startResult.code === 200 || startResult.success) || !startResult.data?.taskId) {
+                throw new Error(startResult?.message || '启动导入任务失败');
             }
 
-            const result = await this.postWithProgress(
-                window.AppConfig.getApiUrl('knowledgeGraph', 'upload'),
-                {
-                    name,
-                    description,
-                    nodesFileName: this.pendingNodesFile.name,
-                    nodesFileBase64: nodesBase64,
-                    edgesFileName: this.pendingEdgesFile.name,
-                    edgesFileBase64: edgesBase64
-                },
-                (ratio) => this.showProgress('正在上传文件...', ratio, false),
-                // 文件传输完成后进入服务端导入阶段（LOAD数据耗时最长），切换不定态动画
-                () => this.showProgress('服务端正在导入数据，请耐心等待...', null, true)
-            );
+            // 轮询真实进度：阶段文案 + 百分比 + 已用时，关闭弹窗也不影响服务端导入
+            const status = await this.pollImportStatus(startResult.data.taskId);
             this.showProgress('导入完成', null, true);
-            if (result.code === 200 || result.success) {
-                const graph = result.data || {};
-                this.showMessage(`知识图谱「${name}」构建成功！已入库节点 ${this.formatCount(graph.nodeCount)} 个、边 ${this.formatCount(graph.edgeCount)} 条`, 'success');
-                // 通知main.js刷新知识图谱树并打开详情页
-                document.dispatchEvent(new CustomEvent('knowledge-graph-uploaded', {
-                    detail: { name, graph }
-                }));
-                this.hide();
-            } else {
-                this.showMessage(result.message || '构建失败', 'error');
-            }
+            const graph = (status && status.result) || {};
+            this.showMessage(`知识图谱「${name}」构建成功！已入库节点 ${this.formatCount(graph.nodeCount)} 个、边 ${this.formatCount(graph.edgeCount)} 条`, 'success');
+            // 通知main.js刷新知识图谱树并打开详情页
+            document.dispatchEvent(new CustomEvent('knowledge-graph-uploaded', {
+                detail: { name, graph }
+            }));
+            this.hide();
         } catch (error) {
             console.error('构建知识图谱失败:', error);
             this.showMessage('构建失败: ' + error.message, 'error');
@@ -740,27 +727,55 @@ class KnowledgeGraphUpload extends HTMLElement {
     }
 
     /**
-     * 带上传进度的POST（XHR upload.onprogress），替代AppConfig.post以展示真实传输百分比；
-     * onUploaded在文件传输完成（服务端开始处理）时回调，用于切换到不定态导入动画
+     * 将单个文件按 CHUNK_SIZE 切片并行上传（worker 池），返回分片总数。
+     * 每片用 Blob.slice 得到（不读进内存），以 multipart/form-data 上传；
+     * 服务端按 chunkIndex 落盘为独立文件，天然支持乱序到达。
+     * onProgress(deltaBytes) 在每片成功后回调，用于聚合进度。
      */
-    postWithProgress(url, bodyObj, onProgress, onUploaded) {
+    async uploadFileInChunks(url, uploadId, fileType, file, onProgress) {
+        const chunkSize = KnowledgeGraphUpload.CHUNK_SIZE;
+        const total = Math.max(1, Math.ceil(file.size / chunkSize));
+        const parallelism = Math.max(1, Math.min(KnowledgeGraphUpload.PARALLEL_UPLOADS, total));
+        let nextIndex = 0;
+        let firstError = null;
+
+        const uploadOne = async () => {
+            while (nextIndex < total && !firstError) {
+                const index = nextIndex++;
+                const start = index * chunkSize;
+                const end = Math.min(start + chunkSize, file.size);
+                const blob = file.slice(start, end);
+                const form = new FormData();
+                form.append('uploadId', uploadId);
+                form.append('fileType', fileType);
+                form.append('chunkIndex', String(index));
+                form.append('chunk', blob, 'chunk-' + index + '.part');
+                try {
+                    await this.postFormWithProgress(url, form, () => {}, 10 * 60 * 1000);
+                    if (onProgress) onProgress(end - start);
+                } catch (e) {
+                    // 记录首个错误，停止继续派发新分片
+                    if (!firstError) firstError = e;
+                }
+            }
+        };
+
+        const workers = [];
+        for (let i = 0; i < parallelism; i++) workers.push(uploadOne());
+        await Promise.all(workers);
+        if (firstError) throw firstError;
+        return total;
+    }
+
+    /** 发送 JSON 请求（用于合并导入），带鉴权与超时 */
+    postJson(url, bodyObj, timeout) {
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
             xhr.open('POST', url);
             xhr.setRequestHeader('Content-Type', 'application/json');
             const token = window.AppConfig.getToken();
-            if (token) {
-                xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-            }
-            xhr.timeout = (window.AppConfig.api && window.AppConfig.api.timeout) || 300000;
-            xhr.upload.onprogress = (e) => {
-                if (e.lengthComputable && onProgress) {
-                    onProgress(e.loaded / e.total);
-                }
-            };
-            xhr.upload.onload = () => {
-                if (onUploaded) onUploaded();
-            };
+            if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+            if (timeout) xhr.timeout = timeout;
             xhr.onload = () => {
                 if (xhr.status === 401) {
                     window.AppConfig.handleAuthFailure();
@@ -776,6 +791,120 @@ class KnowledgeGraphUpload extends HTMLElement {
             xhr.onerror = () => reject(new Error('网络错误，请检查连接'));
             xhr.ontimeout = () => reject(new Error('请求超时，请稍后重试'));
             xhr.send(JSON.stringify(bodyObj));
+        });
+    }
+
+    /** 发送 GET 请求（用于轮询导入进度），带鉴权与超时 */
+    getJson(url, timeout) {
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url);
+            const token = window.AppConfig.getToken();
+            if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+            if (timeout) xhr.timeout = timeout;
+            xhr.onload = () => {
+                if (xhr.status === 401) {
+                    window.AppConfig.handleAuthFailure();
+                    reject(new Error('认证失败，请重新登录'));
+                    return;
+                }
+                try {
+                    resolve(JSON.parse(xhr.responseText));
+                } catch (err) {
+                    reject(new Error(`HTTP ${xhr.status}: 响应解析失败`));
+                }
+            };
+            xhr.onerror = () => reject(new Error('查询导入进度失败，请检查连接'));
+            xhr.ontimeout = () => reject(new Error('查询导入进度超时'));
+            xhr.send();
+        });
+    }
+
+    /**
+     * 轮询异步导入任务状态，直到成功 / 失败 / 超时。
+     * 单次查询失败只做有限重试：服务端任务在后台独立运行，不能因短暂网络抖动误判为导入失败。
+     */
+    async pollImportStatus(taskId) {
+        // 兼容浏览器缓存的旧 app-config.js（无 importStatus 配置项）：
+        // getApiUrl 对未知端点会拼出无效 URL，这里显式推导，保证轮询一定打到正确接口
+        const ep = window.AppConfig.endpoints?.knowledgeGraph || {};
+        const statusUrl = ep.importStatus
+            ? window.AppConfig.getApiUrl('knowledgeGraph', 'importStatus')
+            : (window.AppConfig.api.baseURL || '') + '/api/knowledge-graph/import-status';
+        const url = statusUrl + '?taskId=' + encodeURIComponent(taskId);
+        const started = Date.now();
+        const MAX_WAIT = 4 * 60 * 60 * 1000;
+        let failures = 0;
+
+        while (true) {
+            let res;
+            try {
+                res = await this.getJson(url, 30000);
+                failures = 0;
+            } catch (e) {
+                failures++;
+                if (failures >= 5) throw e;
+                this.showProgress(`进度查询重试中（${failures}/5），服务端导入仍在继续...`, null, true);
+                await new Promise(r => setTimeout(r, 1000));
+                continue;
+            }
+            if (!(res.code === 200 || res.success)) {
+                throw new Error(res.message || '查询导入进度失败');
+            }
+            const st = res.data || {};
+            if (st.status === 'FAILED') {
+                throw new Error(st.message || '服务端导入失败');
+            }
+            if (st.status === 'SUCCESS') {
+                return st;
+            }
+            const elapsed = Math.round((Date.now() - started) / 1000);
+            const timeText = elapsed >= 60
+                ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒`
+                : `${elapsed}秒`;
+            const text = `${st.stage || '服务端导入中'}（已用时 ${timeText}）`;
+            if (st.totalBytes > 0) {
+                this.showProgress(text, Math.min(1, st.doneBytes / st.totalBytes), false);
+            } else {
+                this.showProgress(text, null, true);
+            }
+            if (Date.now() - started > MAX_WAIT) {
+                throw new Error('导入超时，请到服务端日志确认任务状态');
+            }
+            await new Promise(r => setTimeout(r, 1000));
+        }
+    }
+
+    /** 发送单个分片（multipart），带鉴权、超时与单片传输进度 */
+    postFormWithProgress(url, formData, onProgress, timeout) {
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url);
+            const token = window.AppConfig.getToken();
+            if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+            if (timeout) xhr.timeout = timeout;
+            xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+            };
+            xhr.onload = () => {
+                if (xhr.status === 401) {
+                    window.AppConfig.handleAuthFailure();
+                    reject(new Error('认证失败，请重新登录'));
+                    return;
+                }
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    reject(new Error(`上传分片失败 (HTTP ${xhr.status})`));
+                    return;
+                }
+                try {
+                    resolve(JSON.parse(xhr.responseText));
+                } catch (err) {
+                    reject(new Error(`HTTP ${xhr.status}: 响应解析失败`));
+                }
+            };
+            xhr.onerror = () => reject(new Error('网络错误，请检查连接'));
+            xhr.ontimeout = () => reject(new Error('分片上传超时，请稍后重试'));
+            xhr.send(formData);
         });
     }
 
@@ -808,32 +937,6 @@ class KnowledgeGraphUpload extends HTMLElement {
     hideProgress() {
         const overlay = this.shadowRoot.querySelector('#uploadProgress');
         if (overlay) overlay.style.display = 'none';
-    }
-
-    /**
-     * 读取文件为Base64字符串（去掉data:前缀），与创建数据集的readFileAsBase64一致；
-     * onProgress可选，用于拖拽区内展示读取进度
-     */
-    readFileAsBase64(file, onProgress) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-                if (onProgress) onProgress(1);
-                const result = reader.result;
-                // FileReader.readAsDataURL 返回 "data:...;base64,XXXX" 格式，去掉前缀
-                const base64 = String(result).split(',')[1] || '';
-                resolve(base64);
-            };
-            reader.onerror = () => reject(reader.error || new Error('读取失败'));
-            if (onProgress) {
-                reader.onprogress = (e) => {
-                    if (e.lengthComputable && e.total > 0) {
-                        onProgress(e.loaded / e.total);
-                    }
-                };
-            }
-            reader.readAsDataURL(file);
-        });
     }
 
     showMessage(message, type = 'success') {
