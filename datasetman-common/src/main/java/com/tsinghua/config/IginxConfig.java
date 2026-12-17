@@ -32,14 +32,15 @@ public class IginxConfig {
     @Value("${iginx.max-retry:3}")
     private int maxRetry;
 
-    // Session状态管理
-    private static final ThreadLocal<Session> sessionHolder = new ThreadLocal<>();
-    private static final ThreadLocal<Boolean> sessionOpen = new ThreadLocal<Boolean>() {
-        @Override
-        protected Boolean initialValue() {
-            return false;
-        }
-    };
+    // Session状态管理。
+    // 注意：sessionOpen 必须是全局共享状态而非 ThreadLocal —— HTTP 请求来自不同
+    // Tomcat 线程，ThreadLocal 标记会让每个请求都误判"未打开"而真实重建 IGinX 会话
+    // （thrift 连接 + openSession RPC，每次 1~3 秒），成为所有查询接口的最大开销。
+    // 修复后：进程内只打开一次，所有线程复用；delegate 的 thrift client 非线程安全，
+    // 因此所有操作在 sessionLock 内串行执行。
+    private static final Object sessionLock = new Object();
+    private static final java.util.concurrent.atomic.AtomicBoolean sessionOpen =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     @Bean
     public IginXClient iginxClient() {
@@ -66,7 +67,6 @@ public class IginxConfig {
             super(delegate.getHost(), delegate.getPort(), delegate.getUsername(), delegate.getPassword());
             this.delegate = delegate;
             this.maxRetry = 3; // 默认重试3次
-            sessionHolder.set(this);
         }
 
         public void setMaxRetry(int maxRetry) {
@@ -76,25 +76,28 @@ public class IginxConfig {
         @Override
         public void openSession() throws SessionException {
             if (sessionOpen.get()) {
-                log.warn("⚠️ Session已经打开，跳过重复打开");
                 return;
             }
-            
-            log.info("🔓 自动打开Session");
-            delegate.openSession();
-            sessionOpen.set(true);
+            synchronized (sessionLock) {
+                if (sessionOpen.get()) {
+                    return;
+                }
+                log.info("🔓 打开 IGinX Session（进程内复用）");
+                delegate.openSession();
+                sessionOpen.set(true);
+            }
         }
 
         @Override
         public void closeSession() throws SessionException {
+            // 业务代码不再手动 close；仅重连逻辑会走到这里
             if (!sessionOpen.get()) {
-                log.warn("⚠️ Session未打开，跳过关闭");
                 return;
             }
-            
-            log.info("🔒 自动关闭Session");
-            delegate.closeSession();
-            sessionOpen.set(false);
+            synchronized (sessionLock) {
+                delegate.closeSession();
+                sessionOpen.set(false);
+            }
         }
 
         @Override
@@ -458,13 +461,11 @@ public class IginxConfig {
         }
 
         /**
-         * 确保Session已打开
+         * 确保Session已打开（全局单次，所有线程复用）
          */
         private void ensureSessionOpen() throws SessionException {
             if (!sessionOpen.get()) {
-                log.info("🔓 检测到Session未打开，自动打开");
-                delegate.openSession();
-                sessionOpen.set(true);
+                openSession();
             }
         }
 
@@ -478,8 +479,12 @@ public class IginxConfig {
 
             while (retryCount <= maxRetry) {
                 try {
-                    ensureSessionOpen();
-                    return op.execute();
+                    // delegate 的 thrift client 非线程安全，全局单连接下操作必须串行；
+                    // 相比每请求重建会话（1~3 秒），串行等待远 cheaper
+                    synchronized (sessionLock) {
+                        ensureSessionOpen();
+                        return op.execute();
+                    }
                 } catch (SessionException e) {
                     lastException = e;
                     

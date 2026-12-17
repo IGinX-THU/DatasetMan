@@ -82,7 +82,7 @@ public class GraphQueryService {
         // 执行主查询
         SessionExecuteSqlResult raw;
         try {
-            raw = iginxSession.executeSql(safeSql);
+            raw = iginxSession.executeSql(ensureSemicolon(safeSql));
         } catch (Exception e) {
             log.error("图查询执行失败, graph={}, sql={}", name, safeSql, e);
             throw new RuntimeException("图查询执行失败: " + e.getMessage(), e);
@@ -181,7 +181,7 @@ public class GraphQueryService {
 
         SessionExecuteSqlResult raw;
         try {
-            raw = iginxSession.executeSql(safeSql);
+            raw = iginxSession.executeSql(ensureSemicolon(safeSql));
         } catch (Exception e) {
             log.error("多表图查询执行失败, graph={}, sql={}", name, safeSql, e);
             throw new RuntimeException("图查询执行失败: " + e.getMessage(), e);
@@ -509,6 +509,15 @@ public class GraphQueryService {
 
     private static String stripSqlComments(String sql) {
         return sql.replaceAll("--[^\\n\\r]*", " ").replaceAll("/\\*[\\s\\S]*?\\*/", " ");
+    }
+
+    /**
+     * IGinX executeSql 要求语句以分号结尾；校验阶段去除了尾分号，执行前补回，
+     * 否则 parser 报 "missing ';' at '<EOF>'"（前端 Cypher→SQL 查询无法执行）。
+     */
+    private static String ensureSemicolon(String sql) {
+        String s = sql.trim();
+        return s.endsWith(";") ? s : s + ";";
     }
 
     private static int countWord(String text, String word) {

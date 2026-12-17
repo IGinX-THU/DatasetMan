@@ -71,10 +71,10 @@ public class KnowledgeGraphService {
     /**
      * mode=full 全量视图的行数上限。百万顶点/千万边图下全表查询约 60s/百万行、
      * JSON 序列化响应可达数百 MB，前端会拿到截断的空体报 "Unexpected end of JSON input"。
-     * 上限内足够初始渲染（前端沿边滚雪球取 1000 节点）与单击展开的邻接缓存。
+     * 需求口径为"2 万以上顶点与边"：节点 2 万 + 边 2 万。
      */
     private static final int MAX_FULL_NODE_SCAN = 20_000;
-    private static final int MAX_FULL_EDGE_SCAN = 100_000;
+    private static final int MAX_FULL_EDGE_SCAN = 20_000;
     /** 单元格最大长度保护 */
     private static final int MAX_CELL_LENGTH = 2000;
 
@@ -1030,8 +1030,8 @@ public class KnowledgeGraphService {
      * 60s/百万行、内存数 GB，浏览器等不起。样本在扫描前缀内做分层+滚雪球，
      * 对按"族聚簇"生成的数据（标签交替出现）前缀内即覆盖全部标签。</p>
      */
-    private static final int SAMPLE_SOURCE_NODE_ROWS = 100_000;
-    private static final int SAMPLE_SOURCE_EDGE_ROWS = 200_000;
+    private static final int SAMPLE_SOURCE_NODE_ROWS = 40_000;
+    private static final int SAMPLE_SOURCE_EDGE_ROWS = 100_000;
 
     public Map<String, Object> getGraphSample(String name, int sampleSize) {
         KnowledgeGraphEntity graph = queryByName(name);
@@ -1061,11 +1061,14 @@ public class KnowledgeGraphService {
             byLabel.computeIfAbsent(label, k -> new ArrayList<>()).add(node);
         }
 
-        // 一次性构建邻接索引：id -> 相连边（含对端），用于沿边滚雪球采样
+        // 一次性构建邻接索引：id -> 相连边（含对端），用于沿边滚雪球采样。
+        // 已扫描边的 G6 转换结果保留，供 edgesWithin 直接过滤，避免二次全表扫描。
         Map<String, List<Map<String, Object>>> adjacency = new HashMap<>();
+        List<Map<String, Object>> scannedEdges = new ArrayList<>();
         if (edgeMeta != null) {
             for (Map<String, Object> record : queryRecords(graph.getEdgePath(), SAMPLE_SOURCE_EDGE_ROWS)) {
                 Map<String, Object> edge = toG6Edge(record, graph.getEdgePath(), edgeMeta);
+                scannedEdges.add(edge);
                 String source = String.valueOf(edge.get("source"));
                 String target = String.valueOf(edge.get("target"));
                 adjacency.computeIfAbsent(source, k -> new ArrayList<>()).add(edge);
@@ -1111,7 +1114,15 @@ public class KnowledgeGraphService {
         }
 
         // 仅保留两端点都在样本内的边
-        List<Map<String, Object>> edges = edgesWithin(graph, edgeMeta, sampledIds);
+        // 直接从已扫描的边中过滤两端都在样本内的（不二次查库，避免千万级全表扫描）
+        List<Map<String, Object>> edges = new ArrayList<>();
+        for (Map<String, Object> edge : scannedEdges) {
+            String source = String.valueOf(edge.get("source"));
+            String target = String.valueOf(edge.get("target"));
+            if (sampledIds.contains(source) && sampledIds.contains(target)) {
+                edges.add(edge);
+            }
+        }
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("graph", toGraphSummary(graph));
@@ -1313,6 +1324,207 @@ public class KnowledgeGraphService {
         }
         edge.put("properties", properties);
         return edge;
+    }
+
+    /**
+     * mode=full 全量视图的流式版本：直接在 IGinX 原始结果行上用 JSONWriter 边遍历边写最终 JSON，
+     * 消除「List&lt;Map&gt; 中间层 + toG6 二次遍历 + fastjson 再序列化」的三段开销
+     * （应用层转换原为端到端 3~10s 的大头）。输出结构与 {@link #getGraphDataFull} 完全一致，
+     * 含 Result 外壳（code/message/data），前端无需改动。
+     */
+    public byte[] getGraphDataFullStreaming(String name) {
+        return getGraphDataFullStreaming(name, MAX_FULL_NODE_SCAN, MAX_FULL_EDGE_SCAN);
+    }
+
+    /**
+     * 可指定点/边扫描量的流式全量视图，用于获取量-耗时基准测试。
+     */
+    public byte[] getGraphDataFullStreaming(String name, int nodeLimit, int edgeLimit) {
+        KnowledgeGraphEntity graph = queryByName(name);
+        if (graph == null) {
+            throw new RuntimeException("知识图谱不存在或无权访问: " + name);
+        }
+        NodeTableMeta nodeMeta = NodeTableMeta.fromJson(graph.getNodeColumns());
+        EdgeTableMeta edgeMeta = EdgeTableMeta.fromJson(graph.getEdgeColumns());
+
+        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult nodesRes = executeQuery(
+                graph.getNodePath(), nodeLimit);
+        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult edgesRes = executeQuery(
+                graph.getEdgePath(), edgeLimit);
+        log.info("流式全量视图 name={}, nodes={} 行, edges={} 行",
+                name, nodesRes.getValues().size(), edgesRes.getValues().size());
+
+        // 列索引映射：IGinX 返回的列名可能是全路径形态，按「最后一段 + 规范化」匹配目标列
+        Map<String, Integer> nodeIdx = buildColumnIndex(nodesRes.getPaths(), nodeMeta.columns, nodeMeta.idColumn, nodeMeta.labelColumn);
+        Map<String, Integer> edgeIdx = buildColumnIndex(edgesRes.getPaths(), edgeMeta.columns, edgeMeta.sourceColumn, edgeMeta.targetColumn);
+        Integer nId = nodeIdx.get(normCol(nodeMeta.idColumn));
+        Integer nLabel = nodeMeta.labelColumn == null ? null : nodeIdx.get(normCol(nodeMeta.labelColumn));
+        Integer eSrc = edgeIdx.get(normCol(edgeMeta.sourceColumn));
+        Integer eDst = edgeIdx.get(normCol(edgeMeta.targetColumn));
+        Integer eType = edgeMeta.typeColumn == null ? null : edgeIdx.get(normCol(edgeMeta.typeColumn));
+
+        com.alibaba.fastjson2.JSONWriter w = com.alibaba.fastjson2.JSONWriter.of();
+        w.startObject();
+        w.writeName("code"); w.writeColon(); w.writeInt32(200);
+        w.writeName("message"); w.writeColon(); w.writeString("操作成功");
+        w.writeName("success"); w.writeColon(); w.writeBool(true);
+        w.writeName("data"); w.writeColon();
+        w.startObject();
+        w.writeName("graph"); w.writeColon();
+        w.writeAny(toGraphSummary(graph));
+        w.writeName("totalNodes"); w.writeColon(); w.writeInt64(graph.getNodeCount() != null ? graph.getNodeCount() : 0L);
+        w.writeName("totalEdges"); w.writeColon(); w.writeInt64(graph.getEdgeCount() != null ? graph.getEdgeCount() : 0L);
+        w.writeName("loadedNodeCount"); w.writeColon(); w.writeInt64(nodesRes.getValues().size());
+        w.writeName("hasMore"); w.writeColon(); w.writeBool(true);
+        w.writeName("mode"); w.writeColon(); w.writeString("full");
+        w.writeName("nodeColumns"); w.writeColon(); w.writeAny(nodeMeta.columns);
+        w.writeName("edgeColumns"); w.writeColon(); w.writeAny(edgeMeta != null ? edgeMeta.columns : new ArrayList<>());
+
+        w.writeName("nodes"); w.writeColon();
+        w.startArray();
+        Set<String> seenNodeIds = new HashSet<>();
+        boolean firstNode = true;
+        for (List<Object> row : nodesRes.getValues()) {
+            String id = strAt(row, nId);
+            if (id == null || !seenNodeIds.add(id)) {
+                continue;
+            }
+            if (!firstNode) {
+                w.writeComma();
+            }
+            firstNode = false;
+            w.startObject();
+            w.writeName("id"); w.writeColon(); w.writeString(id);
+            String labelRaw = strAt(row, nLabel);
+            w.writeName("labelType"); w.writeColon(); w.writeString(labelRaw != null && !labelRaw.isEmpty() ? labelRaw : "未分类");
+            w.writeName("label"); w.writeColon(); w.writeString(labelRaw != null && !labelRaw.isEmpty() ? labelRaw : id);
+            w.writeName("properties"); w.writeColon();
+            w.startObject();
+            for (Map.Entry<String, Integer> en : nodeIdx.entrySet()) {
+                if (en.getValue() == null || en.getValue().equals(nId)) {
+                    continue;
+                }
+                if (nLabel != null && en.getValue().equals(nLabel)) {
+                    continue;
+                }
+                String v = strAt(row, en.getValue());
+                if (v != null && !v.isEmpty()) {
+                    w.writeName(en.getKey()); w.writeColon();
+                    w.writeString(v);
+                }
+            }
+            w.endObject();
+            w.endObject();
+        }
+        w.endArray();
+
+        w.writeName("edges"); w.writeColon();
+        w.startArray();
+        if (eSrc != null && eDst != null) {
+            boolean firstEdge = true;
+            for (List<Object> row : edgesRes.getValues()) {
+                String source = strAt(row, eSrc);
+                String target = strAt(row, eDst);
+                if (source == null || target == null
+                        || !seenNodeIds.contains(source) || !seenNodeIds.contains(target)) {
+                    continue;
+                }
+                if (!firstEdge) {
+                    w.writeComma();
+                }
+                firstEdge = false;
+                w.startObject();
+                w.writeName("source"); w.writeColon(); w.writeString(source);
+                w.writeName("target"); w.writeColon(); w.writeString(target);
+                String label = strAt(row, eType);
+                w.writeName("label"); w.writeColon(); w.writeString(label != null ? label : "");
+                w.writeName("properties"); w.writeColon();
+                w.startObject();
+                    for (Map.Entry<String, Integer> en : edgeIdx.entrySet()) {
+                    if (en.getValue() == null || en.getValue().equals(eSrc) || en.getValue().equals(eDst)) {
+                        continue;
+                    }
+                    if (eType != null && en.getValue().equals(eType)) {
+                        continue;
+                    }
+                    String v = strAt(row, en.getValue());
+                    if (v != null && !v.isEmpty()) {
+                        w.writeName(en.getKey()); w.writeColon();
+                        w.writeString(v);
+                    }
+                }
+                w.endObject();
+                w.endObject();
+            }
+        }
+        w.endArray();
+        w.endObject();
+        w.endObject();
+        return w.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 规范化列名用于匹配：小写 + ':' → '_' */
+    private String normCol(String column) {
+        return column == null ? "" : column.toLowerCase().replace(":", "_");
+    }
+
+    /**
+     * 构建「规范列名 → 行下标」映射。IGinX 返回列名可能是全路径
+     * （如 knowledge_graphs.x.nodes.id）或原名（id/_id），按最后一段匹配。
+     */
+    private Map<String, Integer> buildColumnIndex(List<String> paths, List<String> columns,
+                                                  String keyCol, String labelCol) {
+        Map<String, Integer> idx = new LinkedHashMap<>();
+        if (columns != null) {
+            for (String c : columns) {
+                idx.put(normCol(c), null);
+            }
+        }
+        if (keyCol != null) {
+            idx.put(normCol(keyCol), null);
+        }
+        if (labelCol != null) {
+            idx.put(normCol(labelCol), null);
+        }
+        if (paths == null) {
+            return idx;
+        }
+        for (int i = 0; i < paths.size(); i++) {
+            String p = paths.get(i);
+            String last = p.contains(".") ? p.substring(p.lastIndexOf('.') + 1) : p;
+            String norm = normCol(last);
+            if (idx.containsKey(norm) && idx.get(norm) == null) {
+                idx.put(norm, i);
+            }
+        }
+        return idx;
+    }
+
+    /** 行内取值：byte[] 按 UTF-8 解码为字符串，其余转字符串；下标越界/缺失返回 null */
+    private String strAt(List<Object> row, Integer idx) {
+        if (idx == null || idx < 0 || idx >= row.size()) {
+            return null;
+        }
+        Object v = row.get(idx);
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof byte[]) {
+            return new String((byte[]) v, StandardCharsets.UTF_8);
+        }
+        String s = String.valueOf(v);
+        return s.isEmpty() ? null : s;
+    }
+
+    /** 执行 key 前缀范围查询，返回原始结果（供流式转换，避免中间 Map 层） */
+    private cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult executeQuery(String path, int limit) {
+        String sql = "SELECT * FROM " + path + " WHERE key >= 0 AND key < " + limit + ";";
+        try {
+            return iginxSession.executeSql(sql);
+        } catch (Exception e) {
+            log.error("查询图数据失败: {}, SQL: {}", path, sql, e);
+            throw new RuntimeException("查询图数据失败: " + path + ", " + e.getMessage(), e);
+        }
     }
 
     /**

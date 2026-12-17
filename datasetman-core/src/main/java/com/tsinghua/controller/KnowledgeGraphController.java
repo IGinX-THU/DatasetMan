@@ -19,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
@@ -135,13 +136,21 @@ public class KnowledgeGraphController {
     @GetMapping("/data")
     @RequirePermission(Permission.READ)
     @OperationLog(value = "查询知识图谱图数据", type = OperationLog.OperationType.QUERY, recordResult = false)
-    public Result<Map<String, Object>> graphData(
+    public Object graphData(
             @RequestParam("name") String name,
             @RequestParam(value = "mode", required = false, defaultValue = "page") String mode,
             @RequestParam(value = "nodeOffset", required = false, defaultValue = "0") Integer nodeOffset,
-            @RequestParam(value = "nodeLimit", required = false, defaultValue = "1000") Integer nodeLimit) {
+            @RequestParam(value = "nodeLimit", required = false, defaultValue = "1000") Integer nodeLimit,
+            @RequestParam(value = "size", required = false) Integer size) {
         if ("full".equalsIgnoreCase(mode)) {
-            return Result.success(knowledgeGraphService.getGraphDataFull(name));
+            // 流式全量视图：消除中间 Map 层与二次序列化（端到端优化）
+            // size 可选：指定点/边扫描行数，用于获取量-耗时基准（默认 2 万）
+            byte[] body = (size != null && size > 0)
+                    ? knowledgeGraphService.getGraphDataFullStreaming(name, size, size)
+                    : knowledgeGraphService.getGraphDataFullStreaming(name);
+            return ResponseEntity.ok()
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .body(body);
         }
         return Result.success(knowledgeGraphService.getGraphData(name, nodeOffset, nodeLimit));
     }

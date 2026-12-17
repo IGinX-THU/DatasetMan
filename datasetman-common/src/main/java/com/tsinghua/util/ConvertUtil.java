@@ -103,6 +103,19 @@ public class ConvertUtil {
      * @param columnName 列名，例如 "file_system.images.win11\jpg"
      * @return true 表示二进制数据，false 表示文本数据
      */
+    /**
+     * 二进制扩展名集合。类级常量：该方法在查询结果转换的每行每列都会调用
+     * （百万行 × 十几列 = 千万次量级），方法内构造 HashSet 会造成可观的 GC 与 CPU 开销。
+     */
+    private static final Set<String> BINARY_EXTENSIONS = new HashSet<>(Arrays.asList(
+        "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp",  // 图片
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",  // 文档
+        "zip", "rar", "7z", "tar", "gz",  // 压缩文件
+        "mp3", "mp4", "avi", "mov", "wav",  // 音视频
+        "exe", "dll", "so", "bin",  // 可执行文件和二进制文件
+        "pmdb", "prt", "stl", "msh", "step", "stp", "iges", "igs"  // CAD/CAE
+    ));
+
     public static boolean isBinaryColumn(String columnName) {
         if (columnName == null || columnName.isEmpty()) {
             return false;
@@ -112,17 +125,7 @@ public class ConvertUtil {
         String[] parts = columnName.split("\\\\");
         String lastPart = parts[parts.length - 1].toLowerCase();
 
-        // 常见的二进制文件扩展名
-        Set<String> binaryExtensions = new HashSet<>(Arrays.asList(
-            "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp",  // 图片
-            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",  // 文档
-            "zip", "rar", "7z", "tar", "gz",  // 压缩文件
-            "mp3", "mp4", "avi", "mov", "wav",  // 音视频
-            "exe", "dll", "so", "bin",  // 可执行文件和二进制文件
-            "pmdb", "prt", "stl", "msh", "step", "stp", "iges", "igs"  // CAD/CAE
-        ));
-
-        return binaryExtensions.contains(lastPart);
+        return BINARY_EXTENSIONS.contains(lastPart);
     }
 
     /**
