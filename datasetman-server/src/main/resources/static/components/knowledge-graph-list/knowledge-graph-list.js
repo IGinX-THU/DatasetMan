@@ -263,7 +263,7 @@ class KnowledgeGraphList extends HTMLElement {
             const name = tr.dataset.name;
             tr.addEventListener('click', (e) => {
                 if (e.target.closest('[data-act="detail"]')) {
-                    this.openQuery(name, `SELECT * FROM knowledge_graphs.${name}.nodes LIMIT 2000;`, 'graph');
+                    this.openDetail(name, `SELECT * FROM knowledge_graphs.${name}.nodes LIMIT 2000;`, 'graph');
                 } else {
                     if (window.syncKnowledgeGraphTree) window.syncKnowledgeGraphTree(name);
                 }
@@ -284,7 +284,17 @@ class KnowledgeGraphList extends HTMLElement {
         return m ? m[1] : null;
     }
 
-    /** 进入既有详情页执行查询，复用其出图/表格渲染 */
+    /** 与右侧栏点击一致：直接打开既有详情页并加载抽样，只预填 SQL，不自动执行 */
+    openDetail(name, sql, mode) {
+        if (!name) return;
+        window.showComponent('knowledgeGraphDetail', { name });
+        const detail = document.getElementById('knowledgeGraphDetail');
+        if (!detail) return;
+        if (sql && typeof detail.setQuerySql === 'function') detail.setQuerySql(sql);
+        if (mode && typeof detail.setQueryMode === 'function') detail.setQueryMode(mode);
+    }
+
+    /** 列表页 SQL 入口：跳过初始抽样，填充并执行 SQL，复用详情页出图/表格渲染 */
     openQuery(name, sql, mode) {
         if (!name) { this.setMsg('请在 SQL 中写明 knowledge_graphs.图谱名.nodes 或 .edges', false); return; }
         this.queryHistory = [sql, ...this.queryHistory.filter(s => s !== sql)].slice(0, 50);
