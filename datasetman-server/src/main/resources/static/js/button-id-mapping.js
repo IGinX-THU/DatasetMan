@@ -77,6 +77,10 @@ const BUTTON_ID_MAP = {
         text: 'UDF',
         action: 'showUdfManagement'
     },
+    'btn-kg-query': {
+        text: '知识图谱查询',
+        action: 'showKnowledgeGraphQuery'
+    },
     'btn-kg-upload': {
         text: '上传',
         action: 'showKnowledgeGraphUpload'
@@ -172,6 +176,10 @@ const MENU_ID_MAP = {
     'menu-quality-assessment': {
         text: '质量测评',
         action: 'showQualityAssessment'
+    },
+    'menu-knowledge-graph-query': {
+        text: '知识图谱查询',
+        action: 'showKnowledgeGraphQuery'
     },
     'menu-knowledge-graph-upload': {
         text: '知识图谱上传',

@@ -35,17 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Base64;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -884,8 +874,8 @@ public class KnowledgeGraphService {
                 sql.append(" AND name LIKE '^.*").append(escapeRegex(request.getName().trim())).append(".*'");
             }
 
-            sql.append(" ORDER BY createTime DESC")
-                    .append(" LIMIT ").append(pageSize)
+            // 与其他列表页一致：IGinX 默认按 key 升序返回，直接 SQL LIMIT/OFFSET 分页
+            sql.append(" LIMIT ").append(pageSize)
                     .append(" OFFSET ").append((long) (pageNum - 1) * pageSize)
                     .append(";");
 
@@ -894,7 +884,6 @@ public class KnowledgeGraphService {
 
             return records.stream()
                     .map(this::mapToEntity)
-                    .sorted(Comparator.comparing(KnowledgeGraphEntity::getCreateTime).reversed())
                     .collect(Collectors.toList());
         } catch (Exception e) {
             log.error("查询知识图谱列表失败", e);

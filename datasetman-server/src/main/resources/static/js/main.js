@@ -148,6 +148,7 @@ document.addEventListener('DOMContentLoaded', function() {
             'sqlSnippetManagement',
             'knowledgeGraphUpload',
             'knowledgeGraphDetail',
+            'knowledgeGraphList',
             'fileSystemBrowser',
             'keyValueViewer',
             'semiStructuredViewer',
@@ -626,6 +627,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     case 'showEvaluationCriteria':
                         console.log('评价准则菜单被点击');
                         showComponent('evaluationCriteria');
+                        break;
+                    case 'showKnowledgeGraphQuery':
+                        console.log('知识图谱查询入口被点击');
+                        openKnowledgeGraphQuery();
                         break;
                     case 'showKnowledgeGraphUpload':
                         console.log('知识图谱上传菜单被点击');
@@ -1112,6 +1117,9 @@ document.addEventListener('DOMContentLoaded', function() {
                         break;
                     case 'showQualityAssessment':
                         showComponent('qualityAssessment');
+                        break;
+                    case 'showKnowledgeGraphQuery':
+                        openKnowledgeGraphQuery();
                         break;
                     case 'showKnowledgeGraphUpload':
                         showComponent('knowledgeGraphUpload');
@@ -2813,7 +2821,23 @@ function showVisualAnalysis() {
         showComponent('knowledgeGraphDetail', { name: node.dataset.kgName });
     }
 
+    /** 顶部菜单/ribbon「知识图谱查询」入口：打开图谱列表与查询入口页（与右侧栏、详情联动） */
+    function openKnowledgeGraphQuery() {
+        showComponent('knowledgeGraphList');
+    }
+
+    /** 详情内切换图谱时，同步右侧图谱树高亮 */
+    function syncKnowledgeGraphTree(name) {
+        const tree = document.getElementById('knowledgeGraphTree');
+        if (!tree || !name) return;
+        tree.querySelectorAll('.tree-node').forEach(n => {
+            n.classList.toggle('active', n.dataset.kgName === name);
+        });
+    }
+
     window.loadKnowledgeGraphTree = loadKnowledgeGraphTree;
+    window.openKnowledgeGraphQuery = openKnowledgeGraphQuery;
+    window.syncKnowledgeGraphTree = syncKnowledgeGraphTree;
 
     // 血缘图点击版本后，同步左侧数据源树高亮对应节点（展开父链、前缀匹配兜底）
     function syncLeftTreeHighlight(storagePath) {

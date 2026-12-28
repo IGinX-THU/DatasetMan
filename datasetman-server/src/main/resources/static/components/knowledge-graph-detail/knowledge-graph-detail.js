@@ -34,6 +34,9 @@ class KnowledgeGraphDetail extends HTMLElement {
         this._manualLockUntil = 0;  // 手动切换后抑制自动切换的截止时间戳
         this._pendingManualLock = false; // 异步切换完成后需要重新起算锁定窗口
         this._locateShapes = null;  // 定位圈定的两个圆环 shape（8 秒或下次定位时移除）
+        this.graphs = [];           // 顶部图谱选择器（与右侧图谱栏同步）
+        this.queryHistory = this.loadQueryStore('kg_detail_history_v1');
+        this.savedQueries = this.loadQueryStore('kg_detail_saved_v1');
         this.attachShadow({ mode: 'open' });
     }
 
@@ -234,6 +237,61 @@ class KnowledgeGraphDetail extends HTMLElement {
 
                 .query-result-meta.error { color: #e8684a; }
                 .query-result-meta.ok { color: #16a34a; }
+
+                /* 顶部图谱选择器：与右侧知识图谱边栏双向同步 */
+                .graph-picker {
+                    height: 26px; max-width: 210px; padding: 0 6px;
+                    border: 1px solid #d1d5db; border-radius: 4px;
+                    font-size: 12px; color: #1f2329; background: #fff;
+                    flex-shrink: 0; outline: none;
+                }
+                .graph-picker:focus { border-color: #4c89ff; }
+                .sidebar-toggle {
+                    height: 26px; padding: 0 8px; border: 1px solid #d1d5db;
+                    border-radius: 4px; background: #fff; font-size: 12px;
+                    cursor: pointer; color: #4b5563; flex-shrink: 0; white-space: nowrap;
+                }
+                .sidebar-toggle:hover { border-color: #4c89ff; color: #4c89ff; }
+                /* 查询面板快捷条：标签/关系类型一键生成SQL + 历史/收藏 */
+                .query-quick-bar {
+                    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+                    padding: 0 20px 7px; background: #f8fafc;
+                    border-bottom: 1px solid #e8ecf3;
+                }
+                .query-quick-label { font-size: 11px; color: #8a94a6; flex-shrink: 0; }
+                .query-chip {
+                    border: 1px solid #d7e3f8; background: #f4f8ff; color: #2c62c7;
+                    border-radius: 4px; padding: 2px 7px; font-size: 11px;
+                    cursor: pointer; white-space: nowrap;
+                }
+                .query-chip:hover { border-color: #4c89ff; background: #eaf2ff; }
+                .query-chip.edge { border-color: #e2e8f0; background: #f8fafc; color: #475569; }
+                .query-menu-btn {
+                    margin-left: auto; border: none; background: none;
+                    font-size: 11px; color: #4c89ff; cursor: pointer; flex-shrink: 0;
+                }
+                .query-menu-btn:hover { text-decoration: underline; }
+                .query-menu-pop {
+                    position: absolute; right: 20px; top: 100%; z-index: 60;
+                    width: 420px; max-height: 260px; overflow: auto;
+                    background: #fff; border: 1px solid #dfe5ee; border-radius: 5px;
+                    box-shadow: 0 6px 20px rgba(0,0,0,.12); display: none;
+                }
+                .query-menu-pop.open { display: block; }
+                .query-menu-head {
+                    display: flex; align-items: center; justify-content: space-between;
+                    padding: 7px 10px; background: #f1f5f9; font-size: 11px;
+                    font-weight: 600; color: #475569;
+                }
+                .query-menu-item {
+                    padding: 6px 10px; font-size: 11px; cursor: pointer;
+                    font-family: Consolas, Monaco, monospace; color: #334155;
+                    border-bottom: 1px solid #f1f5f9;
+                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                }
+                .query-menu-item:hover { background: #eef4ff; color: #2c62c7; }
+                .query-menu-empty { padding: 10px; font-size: 11px; color: #9aa4b2; }
+                .query-panel { position: relative; }
 
                 .query-mode-select {
                     height: 34px;
@@ -654,6 +712,8 @@ class KnowledgeGraphDetail extends HTMLElement {
                         <span class="header-meta-item" id="metaEdgePath" title=""></span>
                         <span class="header-meta-item" id="metaTime" title=""></span>
                         <span class="header-meta-item" id="breadcrumb" style="color:#4c89ff;display:none;font-weight:600;"></span>
+                        <select class="graph-picker" id="graphPicker" title="切换知识图谱（与右侧图谱栏同步）"><option value="">加载中...</option></select>
+                        <button type="button" class="sidebar-toggle" id="toggleKgSidebarBtn" title="展开/收起右侧知识图谱栏">图谱列表</button>
                         <div class="header-stats">
                             <span>节点 <strong id="statLoadedNodes">0</strong>/<span id="statTotalNodes">-</span></span>
                             <span>边 <strong id="statEdges">0</strong>/<span id="statTotalEdges">-</span></span>
@@ -681,6 +741,12 @@ class KnowledgeGraphDetail extends HTMLElement {
                     </select>
                     <button type="button" class="tool-btn primary" id="queryRunBtn">运行</button>
                     <span class="query-result-meta" id="queryMeta"></span>
+                    <div class="query-menu-pop" id="queryMenuPop"></div>
+                </div>
+                <div class="query-quick-bar" id="queryQuickBar">
+                    <span class="query-quick-label">快捷查询</span>
+                    <span id="queryQuickChips"></span>
+                    <button type="button" class="query-menu-btn" id="queryMenuBtn">历史 / 收藏 ▾</button>
                 </div>
 
                 <div class="main-area">
@@ -800,6 +866,35 @@ class KnowledgeGraphDetail extends HTMLElement {
         $('#queryTableClose')?.addEventListener('click', () => {
             $('#queryTableWrap')?.classList.remove('open');
         });
+        // 顶部图谱选择器：点开时才按需加载全量选项，避免每次进详情页都发 /query
+        $('#graphPicker')?.addEventListener('mousedown', () => this.loadGraphPicker(), { once: true });
+        $('#graphPicker')?.addEventListener('focus', () => this.loadGraphPicker(), { once: true });
+        $('#graphPicker')?.addEventListener('change', (e) => {
+            const name = e.target.value;
+            if (!name) return;
+            this.show({ name });
+            if (window.syncKnowledgeGraphTree) window.syncKnowledgeGraphTree(name);
+        });
+        $('#toggleKgSidebarBtn')?.addEventListener('click', () => {
+            if (window.desktopShell && typeof window.desktopShell.switchSidebarPanel === 'function') {
+                window.desktopShell.switchSidebarPanel('right', 'knowledge');
+            }
+            if (window.loadKnowledgeGraphTree) window.loadKnowledgeGraphTree();
+        });
+        // 查询历史 / 收藏菜单
+        $('#queryMenuBtn')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const pop = $('#queryMenuPop');
+            if (!pop) return;
+            const open = pop.classList.toggle('open');
+            if (open) this.renderQueryMenu();
+        });
+        if (!this._menuDocBound) {
+            this._menuDocBound = true;
+            document.addEventListener('click', () => {
+                this.shadowRoot?.querySelector('#queryMenuPop')?.classList.remove('open');
+            });
+        }
         // 右下角属性面板折叠/展开
         $('#propsPanelToggle')?.addEventListener('click', () => {
             const panel = $('#propsPanel');
@@ -1012,9 +1107,138 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 仿 Neo4j 查询：把查询框里的 IGinX SQL 交给后端执行，结果用 Sigma WebGL 全图概览渲染。
      * 后端会把单表 SELECT 的命中结果自动补齐关联点/边，前端只需把 nodes/edges 喂给 Overview。
      */
+    loadQueryStore(key) {
+        try {
+            const v = JSON.parse(localStorage.getItem(key) || 'null');
+            return Array.isArray(v) ? v : [];
+        } catch (e) { return []; }
+    }
+
+    saveQueryStore(key, arr) {
+        try { localStorage.setItem(key, JSON.stringify(arr.slice(0, 50))); } catch (e) { /* 忽略 */ }
+    }
+
+    async loadGraphPicker() {
+        if (this._pickerLoaded) return;
+        this._pickerLoaded = true;
+        try {
+            const res = await window.AppConfig.post('knowledgeGraph', 'query', { pageNum: 1, pageSize: 100 });
+            if (res.code !== 200 || !res.data) return;
+            const list = Array.isArray(res.data) ? res.data : (res.data.list || res.data.records || []);
+            this.graphs = list;
+            const sel = this.shadowRoot.querySelector('#graphPicker');
+            if (!sel) return;
+            sel.innerHTML = list.map(g => `<option value="${this.escapeHtml(g.name)}">${this.escapeHtml(g.name)}（${g.nodeCount || 0}/${g.edgeCount || 0}）</option>`).join('');
+            if (this.graphName) sel.value = this.graphName;
+        } catch (e) {
+            this._pickerLoaded = false; // 失败时允许下次点击重试
+        }
+    }
+
+    renderQuickChips(data) {
+        const box = this.shadowRoot.querySelector('#queryQuickChips');
+        if (!box || !this.graphName) return;
+        const labels = [...new Set((data?.nodes || []).map(n => n.labelType || n.label).filter(Boolean))].slice(0, 6);
+        const types = [...new Set((data?.edges || []).map(e => e.label || e.type).filter(Boolean))].slice(0, 5);
+        const esc = (s) => this.escapeHtml(s);
+        box.innerHTML = labels.map(l =>
+            `<button type="button" class="query-chip" data-sql="SELECT * FROM nodes WHERE label = '${esc(l)}' LIMIT 2000;">${esc(l)}</button>`
+        ).join('') + types.map(t =>
+            `<button type="button" class="query-chip edge" data-sql="SELECT * FROM edges WHERE type = '${esc(t)}' LIMIT 2000;">↳ ${esc(t)}</button>`
+        ).join('');
+        box.querySelectorAll('[data-sql]').forEach(btn => btn.addEventListener('click', () => {
+            const editor = this.shadowRoot.querySelector('#querySql');
+            if (editor) editor.value = btn.getAttribute('data-sql');
+            this.runGraphQuery();
+        }));
+    }
+
+    renderQueryMenu() {
+        const pop = this.shadowRoot.querySelector('#queryMenuPop');
+        if (!pop) return;
+        const esc = (s) => this.escapeHtml(String(s).replace(/\s+/g, ' '));
+        const hist = this.queryHistory.slice(0, 12).map((s, i) =>
+            `<div class="query-menu-item" data-h="${i}" title="${esc(s)}">${esc(s)}</div>`).join('')
+            || '<div class="query-menu-empty">暂无历史</div>';
+        const saved = this.savedQueries.slice(0, 12).map((s, i) =>
+            `<div class="query-menu-item" data-s="${i}" title="${esc(s)}">★ ${esc(s)}</div>`).join('')
+            || '<div class="query-menu-empty">暂无收藏</div>';
+        pop.innerHTML = '<div class="query-menu-head"><span>查询历史</span><button type="button" class="query-menu-btn" data-clear="h">清空</button></div>'
+            + hist
+            + '<div class="query-menu-head"><span>收藏查询</span><button type="button" class="query-menu-btn" data-save="1">☆ 收藏当前 SQL</button></div>'
+            + saved;
+        pop.querySelectorAll('[data-h]').forEach(el => el.addEventListener('click', () => {
+            const editor = this.shadowRoot.querySelector('#querySql');
+            if (editor) editor.value = this.queryHistory[Number(el.dataset.h)];
+            pop.classList.remove('open');
+        }));
+        pop.querySelectorAll('[data-s]').forEach(el => el.addEventListener('click', () => {
+            const editor = this.shadowRoot.querySelector('#querySql');
+            if (editor) editor.value = this.savedQueries[Number(el.dataset.s)];
+            pop.classList.remove('open');
+        }));
+        pop.querySelector('[data-clear="h"]')?.addEventListener('click', () => {
+            this.queryHistory = [];
+            this.saveQueryStore('kg_detail_history_v1', []);
+            this.renderQueryMenu();
+        });
+        pop.querySelector('[data-save="1"]')?.addEventListener('click', () => {
+            const sql = (this.shadowRoot.querySelector('#querySql')?.value || '').trim();
+            if (!sql) return;
+            if (!this.savedQueries.includes(sql)) {
+                this.savedQueries.unshift(sql);
+                this.saveQueryStore('kg_detail_saved_v1', this.savedQueries);
+            }
+            this.renderQueryMenu();
+        });
+    }
+
+    /** 从 SQL 表路径解析目标图谱，不限制必须查当前打开的图谱 */
+    parseGraphFromSql(q) {
+        const m = /knowledge_graphs\.([0-9A-Za-z_\-\u4e00-\u9fa5]+)\.(?:nodes|edges)\b/i.exec(q || '');
+        return m ? m[1] : null;
+    }
+
+    /** 允许直接写 FROM nodes / FROM edges，执行前展开为当前图谱全路径 */
+    expandShortTableNames(sql) {
+        if (!this.graphName || sql.includes('knowledge_graphs.')) return sql;
+        const prefix = `knowledge_graphs.${this.graphName}.`;
+        return sql.replace(/\b(FROM|JOIN)\s+(nodes|edges)\b/gi, (_, kw, tbl) => `${kw} ${prefix}${tbl}`);
+    }
+
+    setQuerySql(sql) {
+        const el = this.shadowRoot.querySelector('#querySql');
+        if (el) el.value = sql;
+    }
+
+    setQueryMode(mode) {
+        const el = this.shadowRoot.querySelector('#queryMode');
+        if (el) el.value = mode === 'table' ? 'table' : 'graph';
+    }
+
+    focusQuery() {
+        const el = this.shadowRoot.querySelector('#querySql');
+        if (el) { el.focus(); el.select(); }
+    }
+
     async runGraphQuery() {
         if (this._queryBusy) return;
-        const sql = (this.shadowRoot.querySelector('#querySql')?.value || '').trim();
+        const rawSql = (this.shadowRoot.querySelector('#querySql')?.value || '').trim();
+        // SQL 中写明全路径时以 SQL 为准，自动切到目标图谱
+        const sqlGraph = this.parseGraphFromSql(rawSql);
+        if (sqlGraph && sqlGraph !== this.graphName) {
+            this.graphName = sqlGraph;
+            const picker = this.shadowRoot.querySelector('#graphPicker');
+            if (picker) picker.value = sqlGraph;
+            if (window.syncKnowledgeGraphTree) window.syncKnowledgeGraphTree(sqlGraph);
+            const sqlBox = this.shadowRoot.querySelector('#querySql');
+            if (sqlBox) sqlBox.placeholder = `SELECT * FROM knowledge_graphs.${sqlGraph}.nodes LIMIT 2000`;
+        }
+        const sql = this.expandShortTableNames(rawSql);
+        if (rawSql) {
+            this.queryHistory = [rawSql, ...this.queryHistory.filter(s => s !== rawSql)].slice(0, 50);
+            this.saveQueryStore('kg_detail_history_v1', this.queryHistory);
+        }
         const meta = this.shadowRoot.querySelector('#queryMeta');
         if (!sql) {
             if (meta) { meta.textContent = '请输入查询语句'; meta.className = 'query-result-meta error'; }
@@ -1621,6 +1845,7 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     async show(params) {
         const name = typeof params === 'string' ? params : (params && params.name);
+        const skipInitialSample = !!(params && typeof params === 'object' && params.skipInitialSample);
         if (!name) return;
 
         // 重建DOM（清除上次可能的错误态）并销毁旧图，画布尺寸按当前容器重新计算
@@ -1630,6 +1855,16 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.destroyGraph();
         this.viewMode = 'subgraph';
         this.graphName = name;
+        // 选择器先只填当前图谱，展开时才按需拉取全量列表
+        this._pickerLoaded = false;
+        const picker = this.shadowRoot.querySelector('#graphPicker');
+        if (picker) {
+            picker.innerHTML = `<option value="${this.escapeHtml(name)}">${this.escapeHtml(name)}</option>`;
+            picker.value = name;
+        }
+        if (window.syncKnowledgeGraphTree) window.syncKnowledgeGraphTree(name);
+        const sqlBox = this.shadowRoot.querySelector('#querySql');
+        if (sqlBox) sqlBox.placeholder = `SELECT * FROM knowledge_graphs.${name}.nodes LIMIT 2000`;
         this.loadedNodeCount = 0;
         this.renderedEdgeCount = 0;
         this.totalNodes = 0;
@@ -1655,6 +1890,11 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.resetPropsPanel();
 
         try {
+            // 从列表页 SQL 查询入口进入时跳过初始抽样，避免大图抽样阻塞用户 SQL
+            if (skipInitialSample) {
+                this.hideLoading();
+                return;
+            }
             // LOD：初始只拉分层抽样小图（key 范围查询，秒级）；全图概览数据
             // 在用户缩放到概览时由 ensureOverviewData() 按需加载并合并缓存
             this.showLoading('正在加载知识图谱...');
@@ -1667,6 +1907,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
             const data = result.data;
             this.renderMeta(data);
+            this.renderQuickChips(data);
 
             // 全量数据与邻接索引缓存到内存：后续单击展开直接查内存，无需再调接口
             this.allNodes = data.nodes || [];

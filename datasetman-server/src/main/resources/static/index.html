@@ -189,6 +189,7 @@
         <span class="tab dropdown" id="knowledgeGraphDropdown">
                 <span class="dropdown-trigger">知识图谱</span>
                 <ul class="dropdown-menu">
+                    <li id="menu-knowledge-graph-query">知识图谱查询</li>
                     <li id="menu-knowledge-graph-upload">知识图谱构建</li>
                 </ul>
             </span>
@@ -342,6 +343,10 @@
         <div class="ribbon-group">
             <div class="ribbon-group-title">知识图谱</div>
             <div class="ribbon-buttons">
+                <button class="ribbon-btn" id="btn-kg-query">
+                    <svg class="ribbon-btn-icon"><use href="#icon-run"></use></svg>
+                    <span class="ribbon-btn-text">查询</span>
+                </button>
                 <button class="ribbon-btn" id="btn-kg-upload">
                     <svg class="ribbon-btn-icon"><use href="#icon-upload"></use></svg>
                     <span class="ribbon-btn-text">构建</span>
@@ -398,7 +403,9 @@
             <sql-snippet-management id="sqlSnippetManagement"></sql-snippet-management>
             <!-- 知识图谱上传组件（独立组件+独立菜单+ribbon按钮，参考模型/算法上传） -->
             <knowledge-graph-upload id="knowledgeGraphUpload"></knowledge-graph-upload>
-            <!-- 知识图谱详情组件（右侧树点击后在工作区显示） -->
+            <!-- 知识图谱列表与查询入口页（顶部菜单/ribbon 直达） -->
+            <knowledge-graph-list id="knowledgeGraphList"></knowledge-graph-list>
+            <!-- 知识图谱详情组件（右侧树/列表页点击后在工作区显示） -->
             <knowledge-graph-detail id="knowledgeGraphDetail"></knowledge-graph-detail>
             <!-- Transform作业编排组件 -->
             <transform-job id="transformJob"></transform-job>
@@ -487,6 +494,7 @@
 </script>
 <script src="./components/knowledge-graph-detail/knowledge-graph-overview.js"></script>
 <script src="./components/knowledge-graph-detail/knowledge-graph-detail.js"></script>
+<script src="./components/knowledge-graph-list/knowledge-graph-list.js"></script>
 <script src="./components/transform-job/transform-job.js"></script>
 <script src="./components/transform-compare/transform-compare.js"></script>
 <script src="./components/schedule-editor/schedule-editor.js"></script>
