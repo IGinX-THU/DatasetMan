@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,8 +43,16 @@ public class GraphQueryService {
     private static final String META_PREFIX = "relational_system.knowledge_graphs";
     private static final String DATA_NAMESPACE = "knowledge_graphs";
 
-    /** 单次查询返回的最大节点/边行数（防止一次拖垮内存） */
+    /** 单次查询返回的最大节点/边行数（防止一次拖垮内存，用于辅助补边/补节点等内部步骤） */
     private static final int MAX_RESULT_ROWS = 100000;
+
+    /**
+     * 接口层渲染抽样上限：SQL 结果全量组装后，若超出该规模，按等距抽样返回，
+     * 响应体里同时带真实总数（totalNodes/totalEdges）与抽样标记，前端据此提示。
+     * SQL 本身不再截断——真实结果规模只由 SQL 决定。
+     */
+    public static final int RENDER_NODE_CAP = 20000;
+    public static final int RENDER_EDGE_CAP = 100000;
     /**
      * 自动补齐关联边时，IN 列表的分块大小。
      * 越大往返次数越少（2 万点需 25 次 → 4 次），但单条 SQL 越长；
@@ -61,12 +70,19 @@ public class GraphQueryService {
     @Autowired
     private KnowledgeGraphService knowledgeGraphService;
 
+    @Autowired
+    private GraphSecondaryIndexService graphSecondaryIndexService;
+
+    @Autowired
+    private GraphQueryCacheService graphQueryCacheService;
+
     /**
      * 执行图查询。
      *
      * @param name  图谱名
      * @param sql   用户写的单表 IGinX SELECT
-     * @param limit 最多返回的节点/边数（&lt;=0 时不额外限制，仍受 MAX_RESULT_ROWS 约束）
+     * @param limit 已废弃：主结果不再截断，SQL 真实结果是多少就返回多少；
+     *              SQL 未写 LIMIT 时也不追加（辅助补边/补节点仍按 MAX_RESULT_ROWS 内部封顶）
      * @return 含 nodes / edges / elapsedMs / executedSql / totalNodes / totalEdges 的 Map
      */
     public Map<String, Object> query(String name, String sql, int limit) {
@@ -77,7 +93,14 @@ public class GraphQueryService {
         }
 
         String safeSql = validateAndScope(sql, graph);
-        int cap = limit > 0 ? Math.min(limit, MAX_RESULT_ROWS) : MAX_RESULT_ROWS;
+        String cacheKey = graph.getName() + "|" + graph.getId() + "|query|full|" + safeSql;
+        Object cached = graphQueryCacheService.get(cacheKey);
+        if (cached instanceof Map) {
+            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
+            hit.put("cacheHit", true);
+            hit.put("elapsedMs", System.currentTimeMillis() - start);
+            return hit;
+        }
 
         // 执行主查询
         SessionExecuteSqlResult raw;
@@ -88,9 +111,6 @@ public class GraphQueryService {
             throw new RuntimeException("图查询执行失败: " + e.getMessage(), e);
         }
         List<Map<String, Object>> records = ConvertUtil.getRecords(raw);
-        if (records.size() > cap) {
-            records = new ArrayList<>(records.subList(0, cap));
-        }
 
         KnowledgeGraphService.NodeTableMeta nodeMeta =
                 KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
@@ -121,11 +141,12 @@ public class GraphQueryService {
                 }
                 nodes.add(toG6Node(record, nodePath, nodeMeta));
             }
-            edges = queryEdgesByEndpoints(edgePath, edgeMeta, nodeIds, cap);
+            // 辅助补边/补节点不是 SQL 结果本身，按内部工作上限控制规模
+            edges = queryEdgesByEndpoints(graph, edgePath, edgeMeta, nodeIds, MAX_RESULT_ROWS);
             // 补齐边另一端可能出现的节点（让边可直接渲染）
             Set<String> known = new HashSet<>(nodeIds);
-            List<Map<String, Object>> extraNodes = queryNodesByIds(nodePath, nodeMeta,
-                    missingEndpoints(edges, known, edgePath, edgeMeta), cap - nodes.size());
+            List<Map<String, Object>> extraNodes = queryNodesByIds(graph, nodePath, nodeMeta,
+                    missingEndpoints(edges, known, edgePath, edgeMeta), MAX_RESULT_ROWS);
             nodes.addAll(extraNodes);
         } else {
             // 命中的边 → 组装边，再补齐两端节点
@@ -140,19 +161,82 @@ public class GraphQueryService {
                 endpointIds.add(source);
                 endpointIds.add(target);
             }
-            nodes = queryNodesByIds(nodePath, nodeMeta, endpointIds, cap);
+            nodes = queryNodesByIds(graph, nodePath, nodeMeta, endpointIds, MAX_RESULT_ROWS);
         }
+
+        // 接口层抽样：SQL 结果全量组装完毕后，超出渲染规模时等距抽样控制响应体
+        Map<String, Object> renderData = sampleForRender(nodes, edges);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("graph", graphSummary(graph));
-        result.put("nodes", nodes);
-        result.put("edges", edges);
+        result.put("nodes", renderData.get("nodes"));
+        result.put("edges", renderData.get("edges"));
         result.put("totalNodes", nodes.size());
         result.put("totalEdges", edges.size());
+        result.put("sampled", renderData.get("sampled"));
+        result.put("sampledNodes", renderData.get("sampledNodes"));
+        result.put("sampledEdges", renderData.get("sampledEdges"));
         result.put("elapsedMs", System.currentTimeMillis() - start);
         result.put("executedSql", safeSql);
         result.put("resultType", isNodeResult ? "node" : "edge");
+        result.put("cacheHit", false);
+        graphQueryCacheService.put(cacheKey, result);
         return result;
+    }
+
+    /**
+     * 接口层渲染抽样：节点数超过 {@link #RENDER_NODE_CAP} 时按等距步长保留节点，
+     * 边只保留两端点均被保留的；边数再超过 {@link #RENDER_EDGE_CAP} 时对边等距抽样。
+     * 抽样是确定性的（同样的 SQL 结果得到同样的子图），配合缓存语义稳定。
+     */
+    static Map<String, Object> sampleForRender(List<Map<String, Object>> nodes,
+                                               List<Map<String, Object>> edges) {
+        List<Map<String, Object>> sNodes = nodes;
+        List<Map<String, Object>> sEdges = edges;
+        boolean sampled = false;
+        if (nodes.size() > RENDER_NODE_CAP) {
+            int step = (int) Math.ceil((double) nodes.size() / RENDER_NODE_CAP);
+            List<Map<String, Object>> kept = new ArrayList<>();
+            Set<String> keepIds = new HashSet<>();
+            for (int i = 0; i < nodes.size(); i += step) {
+                Map<String, Object> n = nodes.get(i);
+                kept.add(n);
+                Object id = n.get("id");
+                if (id != null) {
+                    keepIds.add(String.valueOf(id));
+                }
+            }
+            sNodes = kept;
+            sampled = true;
+            List<Map<String, Object>> keptEdges = new ArrayList<>();
+            for (Map<String, Object> e : edges) {
+                Object s = e.get("source");
+                Object t = e.get("target");
+                if (s == null || t == null) {
+                    continue;
+                }
+                if (keepIds.contains(String.valueOf(s)) && keepIds.contains(String.valueOf(t))) {
+                    keptEdges.add(e);
+                }
+            }
+            sEdges = keptEdges;
+        }
+        if (sEdges.size() > RENDER_EDGE_CAP) {
+            int step = (int) Math.ceil((double) sEdges.size() / RENDER_EDGE_CAP);
+            List<Map<String, Object>> kept = new ArrayList<>();
+            for (int i = 0; i < sEdges.size(); i += step) {
+                kept.add(sEdges.get(i));
+            }
+            sEdges = kept;
+            sampled = true;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("nodes", sNodes);
+        out.put("edges", sEdges);
+        out.put("sampled", sampled);
+        out.put("sampledNodes", sNodes.size());
+        out.put("sampledEdges", sEdges.size());
+        return out;
     }
 
     /**
@@ -174,9 +258,13 @@ public class GraphQueryService {
             throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
         }
         String safeSql = validateMultiSql(sql, graph);
-        int cap = limit > 0 ? Math.min(limit, MAX_RESULT_ROWS) : MAX_RESULT_ROWS;
-        if (!safeSql.toUpperCase(Locale.ROOT).contains("LIMIT")) {
-            safeSql = safeSql + " LIMIT " + cap;
+        String cacheKey = graph.getName() + "|" + graph.getId() + "|multi|full|" + safeSql;
+        Object cached = graphQueryCacheService.get(cacheKey);
+        if (cached instanceof Map) {
+            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
+            hit.put("cacheHit", true);
+            hit.put("elapsedMs", System.currentTimeMillis() - start);
+            return hit;
         }
 
         SessionExecuteSqlResult raw;
@@ -189,9 +277,6 @@ public class GraphQueryService {
         List<Map<String, Object>> records = ConvertUtil.getRecords(raw);
         List<String> columns = raw != null && raw.getPaths() != null
                 ? new ArrayList<>(raw.getPaths()) : new ArrayList<>();
-        if (records.size() > cap) {
-            records = new ArrayList<>(records.subList(0, cap));
-        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("graph", graphSummary(graph));
@@ -200,6 +285,8 @@ public class GraphQueryService {
         result.put("rowCount", records.size());
         result.put("elapsedMs", System.currentTimeMillis() - start);
         result.put("executedSql", safeSql);
+        result.put("cacheHit", false);
+        graphQueryCacheService.put(cacheKey, result);
         return result;
     }
 
@@ -287,10 +374,7 @@ public class GraphQueryService {
                 && !path.equals(unquote(graph.getEdgePath()).toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("只能查询本图谱的表: " + allowedNodes + " 或 " + allowedEdges);
         }
-        // 强制加上 LIMIT，避免无限拉取
-        if (!upper.contains("LIMIT")) {
-            q = q + " LIMIT " + MAX_RESULT_ROWS;
-        }
+        // 不强制加 LIMIT：SQL 真实结果是多少就返回多少（结果体由调用方/前端自行控制）
         return q;
     }
 
@@ -333,12 +417,33 @@ public class GraphQueryService {
         return false;
     }
 
-    /** 按端点 ID 分块回查关系（WHERE source IN (...) OR target IN (...)） */
-    private List<Map<String, Object>> queryEdgesByEndpoints(String edgePath,
+    /** 单次结果补齐非关键属性时的最大行数及 key 区间数 */
+    private static final int PROPERTY_ENRICH_LIMIT = 200;
+    private static final int PROPERTY_ENRICH_RANGES = 16;
+
+    /** 按端点 ID 回查关系：二级索引就绪时走进程内端点索引，否则回退 SQL IN 扫描 */
+    private List<Map<String, Object>> queryEdgesByEndpoints(KnowledgeGraphEntity graph, String edgePath,
                                                              KnowledgeGraphService.EdgeTableMeta meta,
                                                              Collection<String> nodeIds, int cap) {
         List<Map<String, Object>> edges = new ArrayList<>();
         if (meta == null || meta.sourceColumn == null || meta.targetColumn == null || nodeIds.isEmpty()) {
+            return edges;
+        }
+        GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
+        if (idx != null) {
+            BitSet hit = new BitSet(idx.edgeKeys.length);
+            for (String id : nodeIds) {
+                setRows(hit, idx.edgeRowsByEndpoint(id, true));
+                setRows(hit, idx.edgeRowsByEndpoint(id, false));
+            }
+            List<Long> keys = new ArrayList<>();
+            for (int row = hit.nextSetBit(0); row >= 0 && edges.size() < cap; row = hit.nextSetBit(row + 1)) {
+                edges.add(idx.g6Edge(row));
+                keys.add(idx.edgeKeys[row]);
+            }
+            if (edges.size() <= PROPERTY_ENRICH_LIMIT) {
+                enrichProperties(edgePath, meta, null, keys, edges, true);
+            }
             return edges;
         }
         for (List<String> chunk : chunks(nodeIds, IN_CHUNK_SIZE)) {
@@ -360,12 +465,29 @@ public class GraphQueryService {
         return new ArrayList<>(unique.values());
     }
 
-    /** 按节点 ID 列表回查节点详情 */
-    private List<Map<String, Object>> queryNodesByIds(String nodePath,
+    /** 按节点 ID 列表回查节点详情：二级索引就绪时走进程内 id→key 索引 */
+    private List<Map<String, Object>> queryNodesByIds(KnowledgeGraphEntity graph, String nodePath,
                                                       KnowledgeGraphService.NodeTableMeta meta,
                                                       Collection<String> nodeIds, int cap) {
         List<Map<String, Object>> nodes = new ArrayList<>();
         if (meta == null || meta.idColumn == null || nodeIds.isEmpty() || cap <= 0) {
+            return nodes;
+        }
+        GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
+        if (idx != null) {
+            BitSet hit = new BitSet(idx.nodeKeys.length);
+            for (String id : nodeIds) {
+                Integer row = idx.nodeRow(id);
+                if (row != null) hit.set(row);
+            }
+            List<Long> keys = new ArrayList<>();
+            for (int row = hit.nextSetBit(0); row >= 0 && nodes.size() < cap; row = hit.nextSetBit(row + 1)) {
+                nodes.add(idx.g6Node(row));
+                keys.add(idx.nodeKeys[row]);
+            }
+            if (nodes.size() <= PROPERTY_ENRICH_LIMIT) {
+                enrichProperties(nodePath, null, meta, keys, nodes, false);
+            }
             return nodes;
         }
         Set<String> added = new HashSet<>();
@@ -398,6 +520,52 @@ public class GraphQueryService {
             }
         }
         return missing;
+    }
+
+    private static void setRows(BitSet bits, int[] rows) {
+        for (int row : rows) bits.set(row);
+    }
+
+    /** 对索引构造的少量 G6 结果按 key 范围回查并补齐非关键属性 */
+    private void enrichProperties(String path, KnowledgeGraphService.EdgeTableMeta edgeMeta,
+                                  KnowledgeGraphService.NodeTableMeta nodeMeta,
+                                  List<Long> sortedKeys, List<Map<String, Object>> g6Items, boolean isEdge) {
+        if (sortedKeys.isEmpty() || sortedKeys.size() > PROPERTY_ENRICH_LIMIT) {
+            return;
+        }
+        List<long[]> ranges = new ArrayList<>();
+        long start = sortedKeys.get(0), prev = start;
+        for (int i = 1; i < sortedKeys.size(); i++) {
+            long k = sortedKeys.get(i);
+            if (k - prev <= 4) {
+                prev = k;
+                continue;
+            }
+            ranges.add(new long[]{start, prev + 1});
+            if (ranges.size() >= PROPERTY_ENRICH_RANGES) {
+                break;
+            }
+            start = prev = k;
+        }
+        if (ranges.size() < PROPERTY_ENRICH_RANGES) {
+            ranges.add(new long[]{start, prev + 1});
+        }
+        Map<Long, Map<String, Object>> full = new HashMap<>();
+        for (long[] r : ranges) {
+            String sql = "SELECT * FROM " + path + " WHERE key >= " + r[0] + " AND key < " + r[1] + ";";
+            List<Map<String, Object>> recs = executeRecords(sql);
+            for (int i = 0; i < recs.size(); i++) {
+                full.put(r[0] + i, isEdge
+                        ? toG6Edge(recs.get(i), path, edgeMeta)
+                        : toG6Node(recs.get(i), path, nodeMeta));
+            }
+        }
+        for (int i = 0; i < g6Items.size(); i++) {
+            Map<String, Object> enriched = full.get(sortedKeys.get(i));
+            if (enriched != null) {
+                g6Items.set(i, enriched);
+            }
+        }
     }
 
     private List<Map<String, Object>> executeRecords(String sql) {

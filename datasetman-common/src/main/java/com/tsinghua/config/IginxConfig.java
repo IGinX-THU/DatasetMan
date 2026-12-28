@@ -9,6 +9,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.List;
+
 /**
  * IGinX配置类 - 统一Session管理版本
  * 通过SessionProxy自动管理Session的打开和关闭，业务代码无需手动管理
@@ -32,16 +34,14 @@ public class IginxConfig {
     @Value("${iginx.max-retry:3}")
     private int maxRetry;
 
-    // Session状态管理。
-    // 注意：sessionOpen 必须是全局共享状态而非 ThreadLocal —— HTTP 请求来自不同
-    // Tomcat 线程，ThreadLocal 标记会让每个请求都误判"未打开"而真实重建 IGinX 会话
-    // （thrift 连接 + openSession RPC，每次 1~3 秒），成为所有查询接口的最大开销。
-    // 修复后：进程内只打开一次，所有线程复用；delegate 的 thrift client 非线程安全，
-    // 因此所有操作在 sessionLock 内串行执行。
-    private static final Object sessionLock = new Object();
-    private static final java.util.concurrent.atomic.AtomicBoolean sessionOpen =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    @Value("${iginx.pool-size:4}")
+    private int poolSize;
 
+    // Session 池化管理。
+    // 背景：IginXClient/Session 的 thrift client 非线程安全，早期版本曾用"单连接 + 全局
+    // sessionLock 串行"，所有查询排队在一条连接后面，一条慢查询会阻塞全部请求。
+    // 现改为小连接池：每个池化 Session 独立 thrift 连接（服务端支持多 session 并行查询），
+    // 业务线程借用/归还，互不串行；连接异常只销毁出问题的那条，不影响池内其他会话。
     @Bean
     public IginXClient iginxClient() {
         return IginXClientFactory.create(ip, port, username, password);
@@ -49,24 +49,36 @@ public class IginxConfig {
 
     @Bean
     public Session iginxSession() {
-        // 创建Session代理，自动管理生命周期
-        Session originalSession = new Session(ip, port, username, password);
-        SessionProxy proxy = new SessionProxy(originalSession);
+        SessionProxy proxy = new SessionProxy(ip, port, username, password, poolSize);
         proxy.setMaxRetry(maxRetry);
         return proxy;
     }
 
     /**
-     * Session代理类 - 自动管理open/close
+     * Session 代理类 - 连接池化，自动管理借用/归还/重连
      */
     public static class SessionProxy extends Session {
-        private final Session delegate;
+        private final String host;
+        private final int port;
+        private final String username;
+        private final String password;
+        private final int poolSize;
+        private final java.util.concurrent.BlockingQueue<Session> idle = new java.util.concurrent.LinkedBlockingQueue<>();
+        private final java.util.concurrent.Semaphore capacity;
+        private final java.util.concurrent.atomic.AtomicInteger liveCount = new java.util.concurrent.atomic.AtomicInteger();
         private int maxRetry;
 
-        public SessionProxy(Session delegate) {
-            super(delegate.getHost(), delegate.getPort(), delegate.getUsername(), delegate.getPassword());
-            this.delegate = delegate;
-            this.maxRetry = 3; // 默认重试3次
+        /** 池耗尽时等待归还的最长时间（秒） */
+        private static final long BORROW_TIMEOUT_SECONDS = 30;
+
+        public SessionProxy(String ip, int port, String username, String password, int poolSize) {
+            super(ip, port, username, password);
+            this.host = ip;
+            this.port = port;
+            this.username = username;
+            this.password = password;
+            this.poolSize = Math.max(1, poolSize);
+            this.capacity = new java.util.concurrent.Semaphore(this.poolSize);
         }
 
         public void setMaxRetry(int maxRetry) {
@@ -75,451 +87,478 @@ public class IginxConfig {
 
         @Override
         public void openSession() throws SessionException {
-            if (sessionOpen.get()) {
-                return;
-            }
-            synchronized (sessionLock) {
-                if (sessionOpen.get()) {
-                    return;
-                }
-                log.info("🔓 打开 IGinX Session（进程内复用）");
-                delegate.openSession();
-                sessionOpen.set(true);
-            }
+            // 池化模式下无需手动 open：连接在首次借用时按需创建并打开
         }
 
         @Override
         public void closeSession() throws SessionException {
-            // 业务代码不再手动 close；仅重连逻辑会走到这里
-            if (!sessionOpen.get()) {
-                return;
-            }
-            synchronized (sessionLock) {
-                delegate.closeSession();
-                sessionOpen.set(false);
+            // 关闭并清空池内所有空闲连接；正被借用的连接在归还时自然关闭
+            List<Session> drained = new java.util.ArrayList<>();
+            idle.drainTo(drained);
+            for (Session s : drained) {
+                destroyQuietly(s);
             }
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.QueryDataSet executeQuery(String sql) throws SessionException {
-            return executeWithRetry("executeQuery", () -> delegate.executeQuery(sql));
+            return executeWithRetry("executeQuery", s -> s.executeQuery(sql));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult executeSql(String sql) throws SessionException {
-            return executeWithRetry("executeSql", () -> delegate.executeSql(sql));
+            return executeWithRetry("executeSql", s -> s.executeSql(sql));
         }
 
         @Override
         public java.util.List<cn.edu.tsinghua.iginx.session.Column> showColumns() throws SessionException {
-            return executeWithRetry("showColumns", () -> delegate.showColumns());
+            return executeWithRetry("showColumns", s -> s.showColumns());
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.ClusterInfo getClusterInfo() throws SessionException {
-            return executeWithRetry("getClusterInfo", () -> delegate.getClusterInfo());
+            return executeWithRetry("getClusterInfo", s -> s.getClusterInfo());
         }
 
         @Override
         public void addStorageEngine(String ip, int port, cn.edu.tsinghua.iginx.thrift.StorageEngineType type, java.util.Map<String, String> extraParams) throws SessionException {
-            executeWithRetry("addStorageEngine", () -> {
-                delegate.addStorageEngine(ip, port, type, extraParams);
+            executeWithRetry("addStorageEngine", s -> {
+                s.addStorageEngine(ip, port, type, extraParams);
                 return null;
             });
         }
 
         @Override
         public void removeStorageEngine(java.util.List<cn.edu.tsinghua.iginx.thrift.RemovedStorageEngineInfo> removedStorageEngineList, boolean isForAllIginx) throws SessionException {
-            executeWithRetry("removeStorageEngine", () -> {
-                delegate.removeStorageEngine(removedStorageEngineList, isForAllIginx);
+            executeWithRetry("removeStorageEngine", s -> {
+                s.removeStorageEngine(removedStorageEngineList, isForAllIginx);
                 return null;
             });
         }
 
         @Override
         public cn.edu.tsinghua.iginx.utils.Pair<java.util.List<String>, Long> executeLoadCSV(String sql, String uploadedFileName) throws SessionException {
-            return executeWithRetry("executeLoadCSV", () -> delegate.executeLoadCSV(sql, uploadedFileName));
+            return executeWithRetry("executeLoadCSV", s -> s.executeLoadCSV(sql, uploadedFileName));
         }
 
         @Override
         public void uploadFileChunk(cn.edu.tsinghua.iginx.thrift.FileChunk chunk) throws SessionException {
-            executeWithRetry("uploadFileChunk", () -> {
-                delegate.uploadFileChunk(chunk);
+            executeWithRetry("uploadFileChunk", s -> {
+                s.uploadFileChunk(chunk);
                 return null;
             });
         }
 
         @Override
         public long commitTransformJob(java.util.List<cn.edu.tsinghua.iginx.thrift.TaskInfo> taskInfoList, cn.edu.tsinghua.iginx.thrift.ExportType exportType, String filePath) throws SessionException {
-            return executeWithRetry("commitTransformJob", () -> delegate.commitTransformJob(taskInfoList, exportType, filePath));
+            return executeWithRetry("commitTransformJob", s -> s.commitTransformJob(taskInfoList, exportType, filePath));
         }
 
         @Override
         public long commitTransformJob(java.util.List<cn.edu.tsinghua.iginx.thrift.TaskInfo> taskInfoList, cn.edu.tsinghua.iginx.thrift.ExportType exportType, String fileName, String schedule) throws SessionException {
-            return executeWithRetry("commitTransformJob", () -> delegate.commitTransformJob(taskInfoList, exportType, fileName, schedule));
+            return executeWithRetry("commitTransformJob", s -> s.commitTransformJob(taskInfoList, exportType, fileName, schedule));
         }
 
         @Override
         public long commitTransformJob(java.util.List<cn.edu.tsinghua.iginx.thrift.TaskInfo> taskInfoList, cn.edu.tsinghua.iginx.thrift.ExportType exportType, String fileName, String schedule, boolean stopOnFailure) throws SessionException {
-            return executeWithRetry("commitTransformJob", () -> delegate.commitTransformJob(taskInfoList, exportType, fileName, schedule, stopOnFailure));
+            return executeWithRetry("commitTransformJob", s -> s.commitTransformJob(taskInfoList, exportType, fileName, schedule, stopOnFailure));
         }
 
         @Override
         public long commitTransformJob(String statement) throws SessionException {
-            return executeWithRetry("commitTransformJob", () -> delegate.commitTransformJob(statement));
+            return executeWithRetry("commitTransformJob", s -> s.commitTransformJob(statement));
         }
 
         @Override
         public long commitTransformJobByYaml(String filepath) throws SessionException {
-            return executeWithRetry("commitTransformJobByYaml", () -> delegate.commitTransformJobByYaml(filepath));
+            return executeWithRetry("commitTransformJobByYaml", s -> s.commitTransformJobByYaml(filepath));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.thrift.JobState queryTransformJobStatus(long jobId) throws SessionException {
-            return executeWithRetry("queryTransformJobStatus", () -> delegate.queryTransformJobStatus(jobId));
+            return executeWithRetry("queryTransformJobStatus", s -> s.queryTransformJobStatus(jobId));
         }
 
         @Override
         public java.util.Map<cn.edu.tsinghua.iginx.thrift.JobState, java.util.List<Long>> showEligibleJob(cn.edu.tsinghua.iginx.thrift.JobState jobState) throws SessionException {
-            return executeWithRetry("showEligibleJob", () -> delegate.showEligibleJob(jobState));
+            return executeWithRetry("showEligibleJob", s -> s.showEligibleJob(jobState));
         }
 
         @Override
         public void cancelTransformJob(long jobId) throws SessionException {
-            executeWithRetry("cancelTransformJob", () -> {
-                delegate.cancelTransformJob(jobId);
+            executeWithRetry("cancelTransformJob", s -> {
+                s.cancelTransformJob(jobId);
                 return null;
             });
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.QueryDataSet executeQuery(String statement, int fetchSize) throws SessionException {
-            return executeWithRetry("executeQuery", () -> delegate.executeQuery(statement, fetchSize));
+            return executeWithRetry("executeQuery", s -> s.executeQuery(statement, fetchSize));
         }
 
         @Override
         public void addStorageEngines(java.util.List<cn.edu.tsinghua.iginx.thrift.StorageEngine> storageEngines) throws SessionException {
-            executeWithRetry("addStorageEngines", () -> {
-                delegate.addStorageEngines(storageEngines);
+            executeWithRetry("addStorageEngines", s -> {
+                s.addStorageEngines(storageEngines);
                 return null;
             });
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.CurveMatchResult curveMatch(java.util.List<String> paths, long startKey, long endKey, java.util.List<Double> curveQuery, long curveUnit) throws SessionException {
-            return executeWithRetry("curveMatch", () -> delegate.curveMatch(paths, startKey, endKey, curveQuery, curveUnit));
+            return executeWithRetry("curveMatch", s -> s.curveMatch(paths, startKey, endKey, curveQuery, curveUnit));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.thrift.LoadUDFResp executeRegisterTask(String statement) throws SessionException {
-            return executeWithRetry("executeRegisterTask", () -> delegate.executeRegisterTask(statement));
+            return executeWithRetry("executeRegisterTask", s -> s.executeRegisterTask(statement));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.thrift.LoadUDFResp executeRegisterTask(String statement, boolean isRemote) throws SessionException {
-            return executeWithRetry("executeRegisterTask", () -> delegate.executeRegisterTask(statement, isRemote));
+            return executeWithRetry("executeRegisterTask", s -> s.executeRegisterTask(statement, isRemote));
         }
 
         @Override
         public int getReplicaNum() throws SessionException {
-            return executeWithRetry("getReplicaNum", () -> delegate.getReplicaNum());
+            return executeWithRetry("getReplicaNum", s -> s.getReplicaNum());
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryLast(java.util.List<String> paths, long startKey, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("queryLast", () -> delegate.queryLast(paths, startKey, timePrecision));
+            return executeWithRetry("queryLast", s -> s.queryLast(paths, startKey, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryLast(java.util.List<String> paths, long startKey) throws SessionException {
-            return executeWithRetry("queryLast", () -> delegate.queryLast(paths, startKey));
+            return executeWithRetry("queryLast", s -> s.queryLast(paths, startKey));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryLast(java.util.List<String> paths, long startKey, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList) throws SessionException {
-            return executeWithRetry("queryLast", () -> delegate.queryLast(paths, startKey, tagsList));
+            return executeWithRetry("queryLast", s -> s.queryLast(paths, startKey, tagsList));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryLast(java.util.List<String> paths, long startKey, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("queryLast", () -> delegate.queryLast(paths, startKey, tagsList, timePrecision));
+            return executeWithRetry("queryLast", s -> s.queryLast(paths, startKey, tagsList, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryData(java.util.List<String> paths, long startKey, long endKey) throws SessionException {
-            return executeWithRetry("queryData", () -> delegate.queryData(paths, startKey, endKey));
+            return executeWithRetry("queryData", s -> s.queryData(paths, startKey, endKey));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryData(java.util.List<String> paths, long startKey, long endKey, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList) throws SessionException {
-            return executeWithRetry("queryData", () -> delegate.queryData(paths, startKey, endKey, tagsList));
+            return executeWithRetry("queryData", s -> s.queryData(paths, startKey, endKey, tagsList));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet queryData(java.util.List<String> paths, long startKey, long endKey, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("queryData", () -> delegate.queryData(paths, startKey, endKey, tagsList, timePrecision));
+            return executeWithRetry("queryData", s -> s.queryData(paths, startKey, endKey, tagsList, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionAggregateQueryDataSet aggregateQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType) throws SessionException {
-            return executeWithRetry("aggregateQuery", () -> delegate.aggregateQuery(paths, startKey, endKey, aggregateType));
+            return executeWithRetry("aggregateQuery", s -> s.aggregateQuery(paths, startKey, endKey, aggregateType));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionAggregateQueryDataSet aggregateQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("aggregateQuery", () -> delegate.aggregateQuery(paths, startKey, endKey, aggregateType, timePrecision));
+            return executeWithRetry("aggregateQuery", s -> s.aggregateQuery(paths, startKey, endKey, aggregateType, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionAggregateQueryDataSet aggregateQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList) throws SessionException {
-            return executeWithRetry("aggregateQuery", () -> delegate.aggregateQuery(paths, startKey, endKey, aggregateType, tagsList));
+            return executeWithRetry("aggregateQuery", s -> s.aggregateQuery(paths, startKey, endKey, aggregateType, tagsList));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionAggregateQueryDataSet aggregateQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("aggregateQuery", () -> delegate.aggregateQuery(paths, startKey, endKey, aggregateType, tagsList, timePrecision));
+            return executeWithRetry("aggregateQuery", s -> s.aggregateQuery(paths, startKey, endKey, aggregateType, tagsList, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet downsampleQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, long precision, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("downsampleQuery", () -> delegate.downsampleQuery(paths, startKey, endKey, aggregateType, precision, timePrecision));
+            return executeWithRetry("downsampleQuery", s -> s.downsampleQuery(paths, startKey, endKey, aggregateType, precision, timePrecision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet downsampleQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, long precision) throws SessionException {
-            return executeWithRetry("downsampleQuery", () -> delegate.downsampleQuery(paths, startKey, endKey, aggregateType, precision));
+            return executeWithRetry("downsampleQuery", s -> s.downsampleQuery(paths, startKey, endKey, aggregateType, precision));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet downsampleQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, long precision, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList) throws SessionException {
-            return executeWithRetry("downsampleQuery", () -> delegate.downsampleQuery(paths, startKey, endKey, aggregateType, precision, tagsList));
+            return executeWithRetry("downsampleQuery", s -> s.downsampleQuery(paths, startKey, endKey, aggregateType, precision, tagsList));
         }
 
         @Override
         public cn.edu.tsinghua.iginx.session.SessionQueryDataSet downsampleQuery(java.util.List<String> paths, long startKey, long endKey, cn.edu.tsinghua.iginx.thrift.AggregateType aggregateType, long precision, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision timePrecision) throws SessionException {
-            return executeWithRetry("downsampleQuery", () -> delegate.downsampleQuery(paths, startKey, endKey, aggregateType, precision, tagsList, timePrecision));
+            return executeWithRetry("downsampleQuery", s -> s.downsampleQuery(paths, startKey, endKey, aggregateType, precision, tagsList, timePrecision));
         }
 
         @Override
         public void addUser(String username, String password, java.util.Set<cn.edu.tsinghua.iginx.thrift.AuthType> auths) throws SessionException {
-            executeWithRetry("addUser", () -> {
-                delegate.addUser(username, password, auths);
+            executeWithRetry("addUser", s -> {
+                s.addUser(username, password, auths);
                 return null;
             });
         }
 
         @Override
         public void updateUser(String username, String password, java.util.Set<cn.edu.tsinghua.iginx.thrift.AuthType> auths) throws SessionException {
-            executeWithRetry("updateUser", () -> {
-                delegate.updateUser(username, password, auths);
+            executeWithRetry("updateUser", s -> {
+                s.updateUser(username, password, auths);
                 return null;
             });
         }
 
         @Override
         public void deleteUser(String username) throws SessionException {
-            executeWithRetry("deleteUser", () -> {
-                delegate.deleteUser(username);
+            executeWithRetry("deleteUser", s -> {
+                s.deleteUser(username);
                 return null;
             });
         }
 
         @Override
         public void deleteColumn(String path) throws SessionException {
-            executeWithRetry("deleteColumn", () -> {
-                delegate.deleteColumn(path);
+            executeWithRetry("deleteColumn", s -> {
+                s.deleteColumn(path);
                 return null;
             });
         }
 
         @Override
         public void deleteColumns(java.util.List<String> paths) throws SessionException {
-            executeWithRetry("deleteColumns", () -> {
-                delegate.deleteColumns(paths);
+            executeWithRetry("deleteColumns", s -> {
+                s.deleteColumns(paths);
                 return null;
             });
         }
 
         @Override
         public void deleteColumns(java.util.List<String> paths, java.util.List<java.util.Map<String, java.util.List<String>>> tags, cn.edu.tsinghua.iginx.thrift.TagFilterType type) throws SessionException {
-            executeWithRetry("deleteColumns", () -> {
-                delegate.deleteColumns(paths, tags, type);
+            executeWithRetry("deleteColumns", s -> {
+                s.deleteColumns(paths, tags, type);
                 return null;
             });
         }
 
         @Override
         public void deleteDataInColumn(String path, long startKey, long endKey) throws SessionException {
-            executeWithRetry("deleteDataInColumn", () -> {
-                delegate.deleteDataInColumn(path, startKey, endKey);
+            executeWithRetry("deleteDataInColumn", s -> {
+                s.deleteDataInColumn(path, startKey, endKey);
                 return null;
             });
         }
 
         @Override
         public void deleteDataInColumns(java.util.List<String> paths, long startKey, long endKey) throws SessionException {
-            executeWithRetry("deleteDataInColumns", () -> {
-                delegate.deleteDataInColumns(paths, startKey, endKey);
+            executeWithRetry("deleteDataInColumns", s -> {
+                s.deleteDataInColumns(paths, startKey, endKey);
                 return null;
             });
         }
 
         @Override
         public void deleteDataInColumns(java.util.List<String> paths, long startKey, long endKey, java.util.List<java.util.Map<String, java.util.List<String>>> tagsList, cn.edu.tsinghua.iginx.thrift.TagFilterType type) throws SessionException {
-            executeWithRetry("deleteDataInColumns", () -> {
-                delegate.deleteDataInColumns(paths, startKey, endKey, tagsList, type);
+            executeWithRetry("deleteDataInColumns", s -> {
+                s.deleteDataInColumns(paths, startKey, endKey, tagsList, type);
                 return null;
             });
         }
 
         @Override
         public void insertColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList) throws SessionException {
-            executeWithRetry("insertColumnRecords", () -> {
-                delegate.insertColumnRecords(paths, keys, valuesList, dataTypeList);
+            executeWithRetry("insertColumnRecords", s -> {
+                s.insertColumnRecords(paths, keys, valuesList, dataTypeList);
                 return null;
             });
         }
 
         @Override
         public void insertColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList) throws SessionException {
-            executeWithRetry("insertColumnRecords", () -> {
-                delegate.insertColumnRecords(paths, keys, valuesList, dataTypeList, tagsList);
+            executeWithRetry("insertColumnRecords", s -> {
+                s.insertColumnRecords(paths, keys, valuesList, dataTypeList, tagsList);
                 return null;
             });
         }
 
         @Override
         public void insertColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision precision) throws SessionException {
-            executeWithRetry("insertColumnRecords", () -> {
-                delegate.insertColumnRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
+            executeWithRetry("insertColumnRecords", s -> {
+                s.insertColumnRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList) throws SessionException {
-            executeWithRetry("insertNonAlignedColumnRecords", () -> {
-                delegate.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList);
+            executeWithRetry("insertNonAlignedColumnRecords", s -> {
+                s.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList) throws SessionException {
-            executeWithRetry("insertNonAlignedColumnRecords", () -> {
-                delegate.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList, tagsList);
+            executeWithRetry("insertNonAlignedColumnRecords", s -> {
+                s.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList, tagsList);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedColumnRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision precision) throws SessionException {
-            executeWithRetry("insertNonAlignedColumnRecords", () -> {
-                delegate.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
+            executeWithRetry("insertNonAlignedColumnRecords", s -> {
+                s.insertNonAlignedColumnRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
                 return null;
             });
         }
 
         @Override
         public void insertRowRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList) throws SessionException {
-            executeWithRetry("insertRowRecords", () -> {
-                delegate.insertRowRecords(paths, keys, valuesList, dataTypeList, tagsList);
+            executeWithRetry("insertRowRecords", s -> {
+                s.insertRowRecords(paths, keys, valuesList, dataTypeList, tagsList);
                 return null;
             });
         }
 
         @Override
         public void insertRowRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision precision) throws SessionException {
-            executeWithRetry("insertRowRecords", () -> {
-                delegate.insertRowRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
+            executeWithRetry("insertRowRecords", s -> {
+                s.insertRowRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedRowRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList) throws SessionException {
-            executeWithRetry("insertNonAlignedRowRecords", () -> {
-                delegate.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList);
+            executeWithRetry("insertNonAlignedRowRecords", s -> {
+                s.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedRowRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList) throws SessionException {
-            executeWithRetry("insertNonAlignedRowRecords", () -> {
-                delegate.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList, tagsList);
+            executeWithRetry("insertNonAlignedRowRecords", s -> {
+                s.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList, tagsList);
                 return null;
             });
         }
 
         @Override
         public void insertNonAlignedRowRecords(java.util.List<String> paths, long[] keys, Object[] valuesList, java.util.List<cn.edu.tsinghua.iginx.thrift.DataType> dataTypeList, java.util.List<java.util.Map<String, String>> tagsList, cn.edu.tsinghua.iginx.thrift.TimePrecision precision) throws SessionException {
-            executeWithRetry("insertNonAlignedRowRecords", () -> {
-                delegate.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
+            executeWithRetry("insertNonAlignedRowRecords", s -> {
+                s.insertNonAlignedRowRecords(paths, keys, valuesList, dataTypeList, tagsList, precision);
                 return null;
             });
         }
 
         /**
-         * 确保Session已打开（全局单次，所有线程复用）
+         * 从池中借用一条已打开的连接。
+         * 顺序：先取空闲队列；取不到且池未满则新建；池满则直接带超时等待归还的连接。
+         * 注意：池满时必须等待 idle 队列（归还路径只会 idle.offer），不能用信号量等待，
+         * 否则归还永远不会唤醒排队线程（死等超时）。
          */
-        private void ensureSessionOpen() throws SessionException {
-            if (!sessionOpen.get()) {
-                openSession();
+        private Session acquire() throws SessionException {
+            Session s = idle.poll();
+            if (s != null) {
+                return s;
+            }
+            if (capacity.tryAcquire()) {
+                try {
+                    Session ns = new Session(host, port, username, password);
+                    ns.openSession();
+                    liveCount.incrementAndGet();
+                    log.debug("创建池化 IGinX 会话 #{}", liveCount.get());
+                    return ns;
+                } catch (SessionException e) {
+                    capacity.release();
+                    throw e;
+                }
+            }
+            // 池已满：等待其他线程归还
+            try {
+                s = idle.poll(BORROW_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SessionException("借用 IGinX 会话被中断", e);
+            }
+            if (s == null) {
+                throw new SessionException("获取 IGinX 会话超时（池容量 " + poolSize + " 已全部占用且超过 "
+                        + BORROW_TIMEOUT_SECONDS + "s 未归还）");
+            }
+            return s;
+        }
+
+        private void release(Session s) {
+            if (s != null) {
+                idle.offer(s);
+            }
+        }
+
+        private void destroyQuietly(Session s) {
+            try {
+                s.closeSession();
+            } catch (Exception e) {
+                log.debug("关闭池化会话异常（忽略）: {}", e.getMessage());
+            } finally {
+                capacity.release();
             }
         }
 
         /**
-         * 带重试机制的操作执行
-         * 检测到连接异常时自动重连并重试
+         * 带重试机制的操作执行：每次执行从池中借一条连接，连接异常时销毁该连接并换新重试，
+         * 其他连接不受影响
          */
         private <T> T executeWithRetry(String operation, SessionOperation<T> op) throws SessionException {
             int retryCount = 0;
             SessionException lastException = null;
 
             while (retryCount <= maxRetry) {
+                Session s = null;
                 try {
-                    // delegate 的 thrift client 非线程安全，全局单连接下操作必须串行；
-                    // 相比每请求重建会话（1~3 秒），串行等待远 cheaper
-                    synchronized (sessionLock) {
-                        ensureSessionOpen();
-                        return op.execute();
-                    }
+                    s = acquire();
+                    return op.execute(s);
                 } catch (SessionException e) {
                     lastException = e;
-                    
+
                     // 检查是否是连接相关的异常
                     if (isConnectionError(e)) {
                         retryCount++;
-                        if (retryCount <= maxRetry) {
-                            log.warn("⚠️ 检测到连接异常: {} - 尝试重连 (第 {}/{})", 
-                                    e.getMessage(), retryCount, maxRetry);
-                            
-                            // 关闭旧连接
-                            try {
-                                delegate.closeSession();
-                            } catch (Exception closeEx) {
-                                log.warn("关闭旧连接时异常: {}", closeEx.getMessage());
-                            }
-                            sessionOpen.set(false);
-                            
-                            // 短暂等待后重试
-                            try {
-                                Thread.sleep(100 * retryCount);
-                            } catch (InterruptedException ie) {
-                                Thread.currentThread().interrupt();
-                                throw new SessionException("重试被中断", ie);
-                            }
-                            
-                            continue;
+                        // 出问题的连接直接销毁，避免污染池内其他会话
+                        if (s != null) {
+                            destroyQuietly(s);
+                            s = null;
                         }
+                        if (retryCount > maxRetry) {
+                            throw e;
+                        }
+                        log.warn("⚠️ 检测到连接异常: {} - 销毁连接并重试 (第 {}/{})",
+                                e.getMessage(), retryCount, maxRetry);
+
+                        // 短暂等待后重试
+                        try {
+                            Thread.sleep(100 * retryCount);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw new SessionException("重试被中断", ie);
+                        }
+                    } else {
+                        // 不是连接错误，连接本身健康，正常归还后抛出
+                        throw e;
                     }
-                    
-                    // 不是连接错误或重试次数用尽，直接抛出异常
-                    throw e;
+                } finally {
+                    release(s);
                 }
             }
-            
+
             log.error("❌ 操作失败，已达最大重试次数: {}", maxRetry);
             throw lastException;
         }
@@ -531,12 +570,12 @@ public class IginxConfig {
             if (e == null) {
                 return false;
             }
-            
+
             String message = e.getMessage();
             if (message == null) {
                 return false;
             }
-            
+
             // 检查常见的连接错误特征
             return message.contains("Connection reset") ||
                    message.contains("socket write error") ||
@@ -549,28 +588,28 @@ public class IginxConfig {
 
         @FunctionalInterface
         private interface SessionOperation<T> {
-            T execute() throws SessionException;
+            T execute(Session s) throws SessionException;
         }
 
         // 委托其他方法
         @Override
         public String getHost() {
-            return delegate.getHost();
+            return host;
         }
 
         @Override
         public int getPort() {
-            return delegate.getPort();
+            return port;
         }
 
         @Override
         public String getUsername() {
-            return delegate.getUsername();
+            return username;
         }
 
         @Override
         public String getPassword() {
-            return delegate.getPassword();
+            return password;
         }
     }
 

@@ -90,6 +90,12 @@ public class KnowledgeGraphService {
     @Autowired
     private DataTableService dataTableService;
 
+    @Autowired
+    private GraphQueryCacheService graphQueryCacheService;
+
+    @Autowired
+    private GraphSecondaryIndexService graphSecondaryIndexService;
+
     /**
      * 上传图谱：节点/关系CSV参考创建数据集的导入逻辑（Base64解码→临时文件→LOAD DATA FROM INFILE）
      * 导入到 knowledge_graphs.<图谱名称>.nodes/.edges，并写入元信息
@@ -195,6 +201,8 @@ public class KnowledgeGraphService {
         WriteClient writeClient = iginxClient.getWriteClient();
         writeClient.writeMeasurement(entity);
 
+        graphQueryCacheService.invalidateGraph(name);
+        graphSecondaryIndexService.invalidate(name);
         log.info("知识图谱已上传。名称: {}, 节点: {}, 关系: {}, id: {}", name, nodeCount, edgeCount, timestamp);
         return entity;
     }
@@ -239,6 +247,8 @@ public class KnowledgeGraphService {
             log.warn("检测到无主历史记录，接管重建: name={}, oldId={}", name, existing.getId());
             cleanGraphData(nodePathOf(name), edgePathOf(name));
             deleteMetaRecord(existing.getId());
+            graphQueryCacheService.invalidateGraph(name);
+            graphSecondaryIndexService.invalidate(name);
         }
 
         Path nodesPath = Paths.get(request.getNodesFilePath());
@@ -318,6 +328,8 @@ public class KnowledgeGraphService {
             WriteClient writeClient = iginxClient.getWriteClient();
             writeClient.writeMeasurement(entity);
 
+            graphQueryCacheService.invalidateGraph(name);
+            graphSecondaryIndexService.invalidate(name);
             log.info("大图导入完成 name={}, nodes={}, edges={}, id={}", name, nodeCount, edgeCount, timestamp);
             return entity;
         } catch (IllegalArgumentException e) {
@@ -1033,6 +1045,17 @@ public class KnowledgeGraphService {
         if (sampleSize > 20000) {
             sampleSize = 20000;
         }
+        String cacheKey = name + "|" + graph.getId() + "|sample|" + sampleSize;
+        Object cached = graphQueryCacheService.get(cacheKey);
+        if (cached instanceof Map) {
+            return (Map<String, Object>) cached;
+        }
+        GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
+        if (idx != null) {
+            Map<String, Object> data = buildSampleFromIndex(graph, idx, sampleSize);
+            graphQueryCacheService.put(cacheKey, data);
+            return data;
+        }
 
         NodeTableMeta nodeMeta = NodeTableMeta.fromJson(graph.getNodeColumns());
         EdgeTableMeta edgeMeta = EdgeTableMeta.fromJson(graph.getEdgeColumns());
@@ -1122,6 +1145,77 @@ public class KnowledgeGraphService {
         data.put("mode", "sample");
         data.put("nodes", sampledNodes);
         data.put("edges", edges);
+        graphQueryCacheService.put(cacheKey, data);
+        return data;
+    }
+
+    /**
+     * 基于二级索引的分层抽样 + 沿边滚雪球：全程进程内完成，免去 4 万节点 + 10 万边前缀全扫。
+     */
+    private Map<String, Object> buildSampleFromIndex(KnowledgeGraphEntity graph,
+                                                     GraphSecondaryIndexService.GraphIndex idx,
+                                                     int sampleSize) {
+        Map<String, int[]> byLabel = idx.labelNodeRows();
+        int anchorsPerLabel = Math.max(2, sampleSize / Math.max(1, byLabel.size()) / 5);
+        BitSet sampledRows = new BitSet(idx.nodeKeys.length);
+        Set<String> sampledIds = new LinkedHashSet<>();
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        for (int[] rows : byLabel.values()) {
+            for (int i = 0; i < rows.length && i < anchorsPerLabel; i++) {
+                int row = rows[i];
+                String id = idx.value(idx.nodeIdDict[row]);
+                if (!sampledRows.get(row) && sampledIds.add(id)) {
+                    sampledRows.set(row);
+                    queue.add(id);
+                }
+            }
+        }
+        final int perNodeFanout = 8;
+        while (sampledIds.size() < sampleSize && !queue.isEmpty()) {
+            String nodeId = queue.poll();
+            int brought = 0;
+            for (boolean sourceSide : new boolean[]{true, false}) {
+                for (int edgeRow : idx.edgeRowsByEndpoint(nodeId, sourceSide)) {
+                    if (sampledIds.size() >= sampleSize || brought >= perNodeFanout) {
+                        break;
+                    }
+                    String other = sourceSide ? idx.edgeTarget(edgeRow) : idx.edgeSource(edgeRow);
+                    Integer otherRow = idx.nodeRow(other);
+                    if (otherRow != null && !sampledRows.get(otherRow) && sampledIds.add(other)) {
+                        sampledRows.set(otherRow);
+                        queue.add(other);
+                        brought++;
+                    }
+                }
+                if (brought >= perNodeFanout) break;
+            }
+        }
+
+        List<Map<String, Object>> sampledNodes = new ArrayList<>();
+        for (int row = sampledRows.nextSetBit(0); row >= 0; row = sampledRows.nextSetBit(row + 1)) {
+            sampledNodes.add(idx.g6Node(row));
+        }
+        BitSet hitEdges = new BitSet(idx.edgeKeys.length);
+        for (String id : sampledIds) {
+            for (int edgeRow : idx.edgeRowsByEndpoint(id, true)) hitEdges.set(edgeRow);
+            for (int edgeRow : idx.edgeRowsByEndpoint(id, false)) hitEdges.set(edgeRow);
+        }
+        List<Map<String, Object>> edges = new ArrayList<>();
+        for (int row = hitEdges.nextSetBit(0); row >= 0; row = hitEdges.nextSetBit(row + 1)) {
+            if (sampledIds.contains(idx.edgeSource(row)) && sampledIds.contains(idx.edgeTarget(row))) {
+                edges.add(idx.g6Edge(row));
+            }
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("graph", toGraphSummary(graph));
+        data.put("totalNodes", graph.getNodeCount() != null ? graph.getNodeCount() : idx.nodeKeys.length);
+        data.put("totalEdges", graph.getEdgeCount() != null ? graph.getEdgeCount() : idx.edgeKeys.length);
+        data.put("loadedNodeCount", sampledNodes.size());
+        data.put("hasMore", sampledNodes.size() < (graph.getNodeCount() != null ? graph.getNodeCount() : idx.nodeKeys.length));
+        data.put("mode", "sample");
+        data.put("nodes", sampledNodes);
+        data.put("edges", edges);
         return data;
     }
 
@@ -1184,6 +1278,36 @@ public class KnowledgeGraphService {
         if (limit > 500) {
             limit = 500;
         }
+        GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
+        if (idx != null) {
+            BitSet hit = new BitSet(idx.edgeKeys.length);
+            for (int row : idx.edgeRowsByEndpoint(nodeId, true)) hit.set(row);
+            for (int row : idx.edgeRowsByEndpoint(nodeId, false)) hit.set(row);
+            Set<String> neighborIds = new LinkedHashSet<>();
+            List<Map<String, Object>> edges = new ArrayList<>();
+            for (int row = hit.nextSetBit(0); row >= 0; row = hit.nextSetBit(row + 1)) {
+                String s = idx.edgeSource(row), t = idx.edgeTarget(row);
+                if (nodeId.equals(s)) neighborIds.add(t);
+                else if (nodeId.equals(t)) neighborIds.add(s);
+                edges.add(idx.g6Edge(row));
+            }
+            List<String> limited = neighborIds.stream().limit(limit).collect(Collectors.toList());
+            Set<String> keep = new HashSet<>(limited);
+            keep.add(nodeId);
+            edges.removeIf(e -> !keep.contains(String.valueOf(e.get("source")))
+                    || !keep.contains(String.valueOf(e.get("target"))));
+            List<Map<String, Object>> nodes = new ArrayList<>();
+            for (String id : limited) {
+                Integer row = idx.nodeRow(id);
+                if (row != null) nodes.add(idx.g6Node(row));
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("nodeId", nodeId);
+            data.put("totalNeighbors", neighborIds.size());
+            data.put("nodes", nodes);
+            data.put("edges", edges);
+            return data;
+        }
         NodeTableMeta nodeMeta = NodeTableMeta.fromJson(graph.getNodeColumns());
         EdgeTableMeta edgeMeta = EdgeTableMeta.fromJson(graph.getEdgeColumns());
 
@@ -1208,6 +1332,7 @@ public class KnowledgeGraphService {
         // 邻居数量截断
         List<String> limited = neighborIds.stream().limit(limit).collect(Collectors.toList());
         Set<String> limitedSet = new HashSet<>(limited);
+        limitedSet.add(nodeId);
         edges.removeIf(e -> !limitedSet.contains(String.valueOf(e.get("source")))
                 || !limitedSet.contains(String.valueOf(e.get("target"))));
 

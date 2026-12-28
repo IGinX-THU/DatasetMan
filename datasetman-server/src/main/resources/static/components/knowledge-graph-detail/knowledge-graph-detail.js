@@ -728,6 +728,14 @@ class KnowledgeGraphDetail extends HTMLElement {
                     <button class="tool-btn" id="zoomOutBtn">缩小</button>
                     <button class="tool-btn" id="fitBtn">适配画布</button>
                     <button class="tool-btn" id="relayoutBtn">重新布局</button>
+                    <select class="query-mode-select" id="layoutSelect" title="切换子图布局算法">
+                        <option value="force">力导布局</option>
+                        <option value="circular">环形布局</option>
+                        <option value="dagre">层次布局</option>
+                    </select>
+                    <button class="tool-btn" id="edgeLabelBtn" title="显示/隐藏边上的关系类型标签">边标签</button>
+                    <button class="tool-btn" id="exportJsonBtn" title="导出当前节点/边为 JSON">导出JSON</button>
+                    <button class="tool-btn" id="exportCsvBtn" title="导出当前节点/边为 CSV">导出CSV</button>
                     <button class="tool-btn" id="overviewEdgesBtn" hidden>隐藏边</button>
                     <button class="tool-btn" id="edgeLevelBtn" hidden title="默认随缩放自动增减边密度（LOD）；点击可锁定精简/均衡/全量三档；全部边始终在 GPU 缓冲中">边: 自适应</button>
                     <button type="button" class="mode-label" id="modeLabel" title="点击切换到全图概览">力导子图 · G6 ⇄</button>
@@ -807,6 +815,10 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
         });
         $('#relayoutBtn')?.addEventListener('click', () => this.graph && this.graph.layout());
+        $('#layoutSelect')?.addEventListener('change', (e) => this.switchLayout(e.target.value));
+        $('#edgeLabelBtn')?.addEventListener('click', () => this.toggleEdgeLabels());
+        $('#exportJsonBtn')?.addEventListener('click', () => this.exportGraphData('json'));
+        $('#exportCsvBtn')?.addEventListener('click', () => this.exportGraphData('csv'));
         // 层级标签 = 手动切换兜底入口（与滚轮自动切换共用同一套入口/阈值/守卫）
         $('#modeLabel')?.addEventListener('click', () => this.toggleViewMode());
         $('#overviewEdgesBtn')?.addEventListener('click', () => {
@@ -829,10 +841,18 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
             }, 30);
         });
-        // 图例可点击过滤（仅全图概览模式）：点击类别/关系项显示或隐藏该类元素
+        // 图例可点击过滤：概览走 Sigma 过滤，力导子图走 G6 显隐过滤
         $('#legend')?.addEventListener('click', (e) => {
             const item = e.target && e.target.closest ? e.target.closest('.legend-item') : null;
             if (!item || !item.dataset || !item.dataset.kind) return;
+            if (this.viewMode === 'subgraph') {
+                const kind = item.dataset.kind;
+                const key = item.dataset.key || '';
+                if (kind === 'node') this.toggleSubgraphNodeType(key);
+                else if (kind === 'edge') this.toggleSubgraphEdgeType(key);
+                this.renderLegend();
+                return;
+            }
             if (this.viewMode !== 'overview' || !this.overview || this._edgeLevelBusy) return;
             const kind = item.dataset.kind;
             const key = item.dataset.key || '';
@@ -1085,11 +1105,21 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.overview.resume();
             this.hideLoading();
 
-            // 后端若返回的是截断数据，明确告知用户，避免"假全图"
+            // 区分「后端返回截断」与「LOD 边密度/悬空边跳过」，避免误导性提示
             const totalNodes = Number(this.totalNodes || 0);
             const totalEdges = Number(this.totalEdges || 0);
-            if ((totalNodes && result.nodes < totalNodes) || (totalEdges && result.edges < totalEdges)) {
-                this.showMessage(`接口返回被截断：已渲染 ${result.nodes}/${totalNodes} 节点、${result.edges}/${totalEdges} 边，请检查后端全量查询上限`);
+            const skipped = Number(result.skippedEdges || 0);
+            const backendNodes = (this.allNodes || []).length;
+            const backendEdges = (this.allEdges || []).length;
+            if (this._apiSampled && (totalNodes || totalEdges)) {
+                this.showMessage(`接口层抽样渲染：SQL 真实返回 ${totalNodes} 节点 / ${totalEdges} 边，`
+                    + `接口抽样后 ${backendNodes} 节点 / ${backendEdges} 边`
+                    + `（当前渲染 ${result.nodes} 节点 / ${result.edges} 边，跳过悬空边 ${skipped}）`);
+            } else if ((totalNodes && backendNodes < totalNodes) || (totalEdges && backendEdges < totalEdges)) {
+                this.showMessage(`后端返回被截断：${backendNodes}/${totalNodes} 节点、${backendEdges}/${totalEdges} 边`
+                    + `（当前渲染 ${result.nodes} 节点 / ${result.edges} 边，跳过悬空边 ${skipped}）`);
+            } else if (skipped) {
+                this.showMessage(`已跳过 ${skipped} 条悬空边（端点不在返回节点中），当前显示 ${result.edges} 边`);
             }
         } catch (error) {
             console.error('全图概览渲染失败:', error);
@@ -1263,27 +1293,34 @@ class KnowledgeGraphDetail extends HTMLElement {
 
         try {
             const mode = (this.shadowRoot.querySelector('#queryMode')?.value || 'graph');
+            const isCypher = /^\s*(OPTIONAL\s+)?MATCH\b/i.test(sql);
             const t0 = performance.now();
-            const result = mode === 'table'
-                ? await window.AppConfig.post('knowledgeGraph', 'query-multi', {
-                    name: this.graphName, sql: sql, limit: 1000
+            const result = isCypher
+                ? await window.AppConfig.post('knowledgeGraph', 'cypher', {
+                    name: this.graphName, sql: sql
                 })
-                : await window.AppConfig.post('knowledgeGraph', 'query-graph', {
-                    name: this.graphName, sql: sql, limit: 20000
-                });
+                : mode === 'table'
+                    ? await window.AppConfig.post('knowledgeGraph', 'query-multi', {
+                        name: this.graphName, sql: sql
+                    })
+                    : await window.AppConfig.post('knowledgeGraph', 'query-graph', {
+                        name: this.graphName, sql: sql
+                    });
             const wallMs = Math.round(performance.now() - t0);
             if (result.code !== 200 || !result.data) {
                 throw new Error(result.message || '图查询失败');
             }
             const data = result.data;
             const serverMs = Number(data.elapsedMs) || 0;
+            const cacheTag = data.cacheHit ? ' · 缓存命中' : (data.translatedSql ? ' · Cypher→SQL' : '');
 
-            // 表格模式：把多表 SQL 的原始行列渲染成 HTML 表格（验证 Cypher→SQL 等价性用）
-            if (mode === 'table') {
+            // 表格模式：多表 SQL / Cypher 表格投影的原始行列渲染成 HTML 表格
+            if (mode === 'table' || (isCypher && Array.isArray(data.rows))) {
                 const cols = data.columns || [];
                 const rows = data.rows || [];
                 if (meta) {
-                    meta.textContent = `${rows.length} 行 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                    meta.textContent = `${rows.length} 行 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms${cacheTag}`;
+                    console.log('[知识图谱]', meta.textContent);
                     meta.className = 'query-result-meta ok';
                 }
                 const esc = (v) => String(v == null ? '' : v)
@@ -1310,9 +1347,15 @@ class KnowledgeGraphDetail extends HTMLElement {
             const nodes = data.nodes || [];
             const edges = data.edges || [];
 
+            // 接口层抽样信息：SQL 真实返回 totalNodes/totalEdges，nodes/edges 为抽样后渲染集
+            const sampledTag = data.sampled
+                ? ` · 接口层抽样（真实 ${data.totalNodes} 点 / ${data.totalEdges} 边，渲染 ${nodes.length} 点 / ${edges.length} 边）`
+                : '';
+
             // 结果元数据：服务端执行耗时 + 端到端耗时（含传输/渲染前）
             if (meta) {
-                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms${cacheTag}${sampledTag}`;
+                console.log('[知识图谱]', meta.textContent);
                 meta.className = 'query-result-meta ok';
             }
 
@@ -1325,6 +1368,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             // 查询结果替换当前内存数据，然后用 Sigma 全图概览渲染（2 万+ 点边一次渲染）
             this.allNodes = nodes;
             this.allEdges = edges;
+            this._apiSampled = !!data.sampled;
             this.nodeById = new Map(nodes.map(n => [String(n.id), n]));
             this.adjacency = new Map();
             edges.forEach(e => {
@@ -1339,23 +1383,104 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.updateStats();
             this.renderLegend();
 
+            // 同步 G6 力导子图：切换回子图时展示查询结果，而非首屏旧抽样
+            await this.rebuildSubgraphFromResult(nodes, edges);
+
             // 复用概览实例：destroy 后用同一容器重建，确保拿到查询结果的全新数据
             this.shadowRoot.querySelector('#queryTableWrap')?.classList.remove('open');
             this.destroyOverview();
             this.viewMode = 'subgraph';
             await this.enterOverview({ skipEnsureData: true });
             if (meta) {
-                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
+                meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms${cacheTag}${sampledTag}`;
+                console.log('[知识图谱]', meta.textContent);
                 meta.className = 'query-result-meta ok';
             }
         } catch (error) {
             console.error('IGinX 图查询失败:', error);
-            if (meta) { meta.textContent = (error.message || '查询失败').slice(0, 120); meta.className = 'query-result-meta error'; }
+            if (meta) { meta.textContent = (error.message || '查询失败').slice(0, 120); meta.className = 'query-result-meta error'; console.error('[知识图谱] 查询失败:', error); }
             this.showMessage('查询失败: ' + error.message);
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = '运行'; }
             this._queryBusy = false;
             this.hideLoading();
+        }
+    }
+
+    /** 导出当前图数据（SQL 查询结果或首屏抽样）为 JSON / CSV */
+    exportGraphData(format) {
+        const nodes = this.allNodes || [];
+        const edges = this.allEdges || [];
+        if (!nodes.length && !edges.length) {
+            this.showMessage('暂无可导出的数据');
+            return;
+        }
+        const csvCell = (v) => {
+            const s = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+            return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+        };
+        let content, mime, ext;
+        if (format === 'csv') {
+            const extraKeys = (items) => {
+                const keys = new Set();
+                items.slice(0, 100).forEach(it => Object.keys(it.properties || {}).forEach(k => keys.add(k)));
+                return [...keys].slice(0, 12);
+            };
+            const nodeCols = ['id', 'label', 'labelType', ...extraKeys(nodes)];
+            const edgeCols = ['source', 'target', 'label', ...extraKeys(edges)];
+            const rowOf = (item, cols) => cols.map(c => csvCell(
+                c in item ? item[c] : (item.properties || {})[c])).join(',');
+            const lines = ['# nodes', nodeCols.join(',')];
+            nodes.forEach(n => lines.push(rowOf(n, nodeCols)));
+            lines.push('', '# edges', edgeCols.join(','));
+            edges.forEach(e => lines.push(rowOf(e, edgeCols)));
+            content = '\uFEFF' + lines.join('\n');
+            mime = 'text/csv;charset=utf-8';
+            ext = 'csv';
+        } else {
+            content = JSON.stringify({ graph: this.graphName, nodes, edges }, null, 2);
+            mime = 'application/json;charset=utf-8';
+            ext = 'json';
+        }
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${this.graphName || 'knowledge-graph'}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this.showMessage(`已导出 ${nodes.length} 点 / ${edges.length} 边（${ext.toUpperCase()}）`);
+    }
+
+    /** SQL 查询结果同步到 G6 力导子图（与概览共享同一份结果数据） */
+    async rebuildSubgraphFromResult(nodes, edges) {
+        const sub = this.buildCappedSubgraph(nodes || [], edges || [],
+            KnowledgeGraphDetail.MAX_RENDER_NODES);
+        const hideLabels = sub.nodes.length > KnowledgeGraphDetail.LABEL_MAX_NODES;
+        this.destroyGraph();
+        this.initGraph();
+        for (let i = 0; i < sub.nodes.length; i += KnowledgeGraphDetail.RENDER_BATCH_SIZE) {
+            await this.appendIncrementally(sub.nodes.slice(i, i + KnowledgeGraphDetail.RENDER_BATCH_SIZE), [],
+                { skipLayout: true, hideLabels });
+        }
+        const edgeBatch = KnowledgeGraphDetail.RENDER_BATCH_SIZE * 5;
+        for (let i = 0; i < sub.edges.length; i += edgeBatch) {
+            await this.appendIncrementally([], sub.edges.slice(i, i + edgeBatch),
+                { skipLayout: true, hideLabels });
+        }
+        this.loadedNodeCount = sub.nodes.length;
+        this.hasMore = sub.nodes.length < (nodes || []).length;
+        this.expandedNodeIds = new Set();
+        this.updateStats();
+        this.renderLegend();
+        this.resetPropsPanel();
+        if (this.graph) {
+            this.graph.layout();
+            this.graph.fitView(30);
+            this._fitZoom = this.graph.getZoom();
+            this.captureInitialSubgraphPx();
         }
     }
 
@@ -1993,6 +2118,10 @@ class KnowledgeGraphDetail extends HTMLElement {
             } catch (e) { /* 忽略销毁异常 */ }
         }
         this.graph = null;
+        // 重建画布时清空子图过滤/标签/布局状态，避免残留的隐藏集影响新数据
+        this._hiddenNodeTypes = new Set();
+        this._hiddenEdgeTypes = new Set();
+        this._showEdgeLabels = false;
     }
 
     labelColorOf(label) {
@@ -2024,9 +2153,12 @@ class KnowledgeGraphDetail extends HTMLElement {
         const zh = (n) => (n || 0).toLocaleString('zh-CN');
         const nodeHtml = entries.map(([label, color]) => {
             if (!overviewMode) {
+                const off = this._hiddenNodeTypes && this._hiddenNodeTypes.has(label);
+                const count = this.subgraphNodeTypeCount(label);
                 return `
-            <span class="legend-item">
-                <span class="legend-color" style="background:${color}"></span>${this.escapeHtml(label)}
+            <span class="legend-item clickable${off ? ' off' : ''}" data-kind="node" data-key="${this.escapeHtml(label)}"
+                  title="点击显示/隐藏该类别的全部节点">
+                <span class="legend-color" style="background:${color}"></span>${this.escapeHtml(label)} <i>${zh(count)}</i>
             </span>
         `;
             }
@@ -2039,7 +2171,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             </span>
         `;
         }).join('');
-        const edgeHtml = edgeEntries.length ? `
+        const edgeHtml = overviewMode ? (edgeEntries.length ? `
             <span class="legend-sep">关系</span>
             ${edgeEntries.map(({ type, color, count }) => {
                 const off = this.overview.isEdgeTypeFiltered(type);
@@ -2050,8 +2182,137 @@ class KnowledgeGraphDetail extends HTMLElement {
                 </span>
             `;
             }).join('')}
-        ` : '';
+        ` : '') : this.subgraphEdgeLegendHtml();
         legendEl.innerHTML = nodeHtml + edgeHtml;
+    }
+
+    /** 力导子图的关系类型图例（含计数与显隐状态） */
+    subgraphEdgeLegendHtml() {
+        if (!this.graph) return '';
+        const counts = new Map();
+        this.graph.getEdges().forEach(e => {
+            const type = String(e.getModel().rawLabel || '');
+            counts.set(type, (counts.get(type) || 0) + 1);
+        });
+        if (!counts.size) return '';
+        const zh = (n) => (n || 0).toLocaleString('zh-CN');
+        const items = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([type, count]) => {
+            const off = this._hiddenEdgeTypes && this._hiddenEdgeTypes.has(type);
+            return `
+                <span class="legend-item clickable${off ? ' off' : ''}" data-kind="edge" data-key="${this.escapeHtml(type)}"
+                      title="点击显示/隐藏该类关系">
+                    <span class="legend-line" style="background:#6b7c93"></span>${this.escapeHtml(type)} <i>${zh(count)}</i>
+                </span>
+            `;
+        }).join('');
+        return `<span class="legend-sep">关系</span>${items}`;
+    }
+
+    subgraphNodeTypeCount(label) {
+        if (!this.graph) return 0;
+        let count = 0;
+        this.graph.getNodes().forEach(n => {
+            if (String(n.getModel().labelType || '未分类') === String(label)) count++;
+        });
+        return count;
+    }
+
+    /** 子图按节点类别显隐（隐藏节点时同步隐藏其关联边） */
+    toggleSubgraphNodeType(label) {
+        if (!this.graph) return;
+        this._hiddenNodeTypes = this._hiddenNodeTypes || new Set();
+        if (this._hiddenNodeTypes.has(label)) this._hiddenNodeTypes.delete(label);
+        else this._hiddenNodeTypes.add(label);
+        this.applySubgraphFilters();
+        this.renderLegend();
+        this.updateStats();
+    }
+
+    /** 子图按关系类型显隐 */
+    toggleSubgraphEdgeType(type) {
+        if (!this.graph) return;
+        this._hiddenEdgeTypes = this._hiddenEdgeTypes || new Set();
+        if (this._hiddenEdgeTypes.has(type)) this._hiddenEdgeTypes.delete(type);
+        else this._hiddenEdgeTypes.add(type);
+        this.applySubgraphFilters();
+        this.renderLegend();
+        this.updateStats();
+    }
+
+    /** 将节点/边类别过滤落到 G6 元素上 */
+    applySubgraphFilters() {
+        if (!this.graph) return;
+        const hiddenNodes = this._hiddenNodeTypes || new Set();
+        const hiddenEdges = this._hiddenEdgeTypes || new Set();
+        const visibleNodes = new Set();
+        this.graph.getNodes().forEach(item => {
+            const m = item.getModel();
+            const visible = !hiddenNodes.has(String(m.labelType || '未分类'));
+            visibleNodes.add(String(m.id) + '|' + visible);
+            if (visible !== item.isVisible()) visible ? item.show() : item.hide();
+        });
+        this.graph.getEdges().forEach(item => {
+            const m = item.getModel();
+            const src = this.graph.findById(String(m.source));
+            const tgt = this.graph.findById(String(m.target));
+            const endpointsVisible = (!src || src.isVisible()) && (!tgt || tgt.isVisible());
+            const visible = endpointsVisible && !hiddenEdges.has(String(m.rawLabel || ''));
+            if (visible !== item.isVisible()) visible ? item.show() : item.hide();
+        });
+    }
+
+    /** 边标签开关：G6 子图默认不渲染边标签（性能），按钮一键显隐全部关系类型 */
+    toggleEdgeLabels() {
+        if (!this.graph) return;
+        this._showEdgeLabels = !this._showEdgeLabels;
+        const btn = this.shadowRoot.querySelector('#edgeLabelBtn');
+        if (btn) {
+            btn.textContent = this._showEdgeLabels ? '隐藏标签' : '边标签';
+            btn.classList.toggle('primary', this._showEdgeLabels);
+        }
+        this.graph.getEdges().forEach(item => {
+            const m = item.getModel();
+            this.graph.updateItem(item, { label: this._showEdgeLabels ? String(m.rawLabel || '') : '' });
+        });
+    }
+
+    /** 子图布局切换：力导 / 环形 / 层次（dagre） */
+    switchLayout(type) {
+        if (!this.graph) return;
+        this._layoutType = type;
+        const configs = {
+            force: {
+                type: 'force',
+                preventOverlap: true,
+                nodeSpacing: 30,
+                linkDistance: 110,
+                nodeStrength: -300,
+                edgeStrength: 0.1,
+                alphaDecay: 0.028,
+                alphaMin: 0.001
+            },
+            circular: {
+                type: 'circular',
+                radius: null,
+                startAngle: 0,
+                divisions: 1,
+                ordering: 'topology'
+            },
+            dagre: {
+                type: 'dagre',
+                rankdir: 'LR',
+                nodesep: 20,
+                ranksep: 70
+            }
+        };
+        try {
+            this.graph.updateLayout(configs[type] || configs.force);
+            this.graph.fitView(30);
+            this._fitZoom = this.graph.getZoom();
+        } catch (e) {
+            console.warn('切换布局失败:', e);
+            this.showMessage('切换布局失败: ' + e.message);
+        }
     }
 
     /** 同步「边: 自适应/手动档」按钮文案与角标点亮数（LOD 跨档 / 切换模式 / 图例过滤后调用） */
@@ -2181,6 +2442,16 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.graph.on('edge:mouseleave', () => this.hideTooltip());
         this.graph.on('canvas:mousemove', () => this.hideTooltip());
         this.graph.on('canvas:click', () => this.hideTooltip());
+
+        // 同步工具栏与子图状态（新建画布总是回到默认布局/隐藏边标签）
+        this._layoutType = 'force';
+        const layoutSelect = this.shadowRoot.querySelector('#layoutSelect');
+        if (layoutSelect) layoutSelect.value = 'force';
+        const labelBtn = this.shadowRoot.querySelector('#edgeLabelBtn');
+        if (labelBtn) {
+            labelBtn.textContent = '边标签';
+            labelBtn.classList.remove('primary');
+        }
     }
 
     /**
@@ -2613,6 +2884,8 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     showMessage(message) {
+        // 同步打控制台日志：toast 会自动消失，事后排查只能靠这里
+        try { console.log('[知识图谱]', message); } catch (e) { /* ignore */ }
         if (window.CommonUtils && window.CommonUtils.showToast) {
             window.CommonUtils.showToast(message, 'error');
         } else {

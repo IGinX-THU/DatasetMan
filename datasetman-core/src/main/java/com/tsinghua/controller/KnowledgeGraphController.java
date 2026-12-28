@@ -11,7 +11,10 @@ import com.tsinghua.dto.KnowledgeGraphQueryRequest;
 import com.tsinghua.dto.KnowledgeGraphUploadRequest;
 import com.tsinghua.entity.KnowledgeGraphEntity;
 import com.tsinghua.model.Result;
+import com.tsinghua.service.CypherQueryService;
+import com.tsinghua.service.GraphQueryCacheService;
 import com.tsinghua.service.GraphQueryService;
+import com.tsinghua.service.GraphSecondaryIndexService;
 import com.tsinghua.service.KnowledgeGraphService;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
@@ -40,6 +43,15 @@ public class KnowledgeGraphController {
 
     @Autowired
     private GraphQueryService graphQueryService;
+
+    @Autowired
+    private GraphSecondaryIndexService graphSecondaryIndexService;
+
+    @Autowired
+    private GraphQueryCacheService graphQueryCacheService;
+
+    @Autowired
+    private CypherQueryService cypherQueryService;
 
     @ApiOperation("上传知识图谱（节点/关系CSV经LOAD导入knowledge_graphs.<图谱名称>.nodes/.edges）")
     @PostMapping("/upload")
@@ -171,5 +183,38 @@ public class KnowledgeGraphController {
     public Result<Map<String, Object>> queryMulti(@Validated @RequestBody GraphQueryRequest request) {
         int limit = request.getLimit() != null ? request.getLimit() : 1000;
         return Result.success(graphQueryService.queryMulti(request.getName(), request.getSql(), limit));
+    }
+
+    @ApiOperation("Cypher 子集查询（定长 MATCH 链翻译为 IGinX SQL，变长路径走二级索引 BFS）")
+    @PostMapping("/cypher")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "Cypher 子集查询", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public Result<Map<String, Object>> cypherQuery(@Validated @RequestBody GraphQueryRequest request) {
+        int limit = request.getLimit() != null ? request.getLimit() : 20000;
+        return Result.success(cypherQueryService.query(request.getName(), request.getSql(), limit));
+    }
+
+    @ApiOperation("查询图谱二级索引与结果缓存状态")
+    @GetMapping("/index-status")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "查询图谱索引状态", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public Result<Map<String, Object>> indexStatus(@RequestParam("name") String name) {
+        KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+        Map<String, Object> status = graphSecondaryIndexService.status(graph);
+        status.put("cache", graphQueryCacheService.stats());
+        return Result.success(status);
+    }
+
+    @ApiOperation("异步重建图谱二级索引（导入后自动失效，一般无需手动触发）")
+    @PostMapping("/index-rebuild")
+    @RequirePermission(Permission.CREATE)
+    @OperationLog(value = "重建图谱二级索引", type = OperationLog.OperationType.CREATE, recordResult = false)
+    public Result<Map<String, Object>> indexRebuild(@RequestParam("name") String name) {
+        KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+        if (graph == null) {
+            return Result.error("知识图谱不存在或无权访问: " + name);
+        }
+        graphSecondaryIndexService.ensureReady(graph, true);
+        return Result.success(graphSecondaryIndexService.status(graph));
     }
 }

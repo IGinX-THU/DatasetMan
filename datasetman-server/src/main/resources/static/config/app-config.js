@@ -185,7 +185,10 @@ window.AppConfig = {
             sample: '/api/knowledge-graph/sample',
             neighbors: '/api/knowledge-graph/neighbors',
             'query-graph': '/api/knowledge-graph/query-graph',
-            'query-multi': '/api/knowledge-graph/query-multi'
+            'query-multi': '/api/knowledge-graph/query-multi',
+            'cypher': '/api/knowledge-graph/cypher',
+            'index-status': '/api/knowledge-graph/index-status',
+            'index-rebuild': '/api/knowledge-graph/index-rebuild'
         },
         // Transform作业相关
         job: {
