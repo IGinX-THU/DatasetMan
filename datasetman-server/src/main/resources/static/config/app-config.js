@@ -183,7 +183,9 @@ window.AppConfig = {
             'validate-name': '/api/knowledge-graph/validate-name',
             data: '/api/knowledge-graph/data',
             sample: '/api/knowledge-graph/sample',
-            neighbors: '/api/knowledge-graph/neighbors'
+            neighbors: '/api/knowledge-graph/neighbors',
+            'query-graph': '/api/knowledge-graph/query-graph',
+            'query-multi': '/api/knowledge-graph/query-multi'
         },
         // Transform作业相关
         job: {
@@ -272,7 +274,7 @@ window.AppConfig = {
     getApiUrl(module, endpoint) {
         if (!this.endpoints[module] || !this.endpoints[module][endpoint]) {
             console.error(`API端点不存在: ${module}.${endpoint}`);
-            return this.api.baseURL + endpoint;
+            return this.api.baseURL + '/' + String(endpoint).replace(/^\/+/, '');
         }
         return this.api.baseURL + this.endpoints[module][endpoint];
     },

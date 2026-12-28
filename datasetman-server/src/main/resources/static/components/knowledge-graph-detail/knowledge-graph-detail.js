@@ -248,13 +248,11 @@ class KnowledgeGraphDetail extends HTMLElement {
                 .query-table-wrap {
                     display: none;
                     position: absolute;
-                    left: 20px; right: 20px; top: 48px; bottom: 20px;
+                    inset: 0;
                     background: #fff;
                     border: 1px solid #e2e8f0;
-                    border-radius: 6px;
                     overflow: auto;
                     z-index: 30;
-                    box-shadow: 0 4px 16px rgba(0,0,0,.08);
                 }
                 .query-table-wrap.open { display: block; }
                 .query-table-wrap table {
@@ -321,6 +319,7 @@ class KnowledgeGraphDetail extends HTMLElement {
 
                 .main-area {
                     flex: 1;
+                    position: relative;
                     display: flex;
                     min-height: 0;
                 }
@@ -906,20 +905,23 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 切换到「全图概览」：把首屏已缓存的全量 nodes/edges 交给 Sigma.js 一次性渲染。
      * G6 实例不销毁，仅隐藏画布，「返回子图」时直接恢复原有布局与展开状态。
      */
-    async enterOverview() {
+    async enterOverview(options = {}) {
         if (this.viewMode === 'overview' || this._switching) return;
         if (!this.allNodes || !this.allNodes.length) {
             this.showMessage('暂无可概览的图数据');
             return;
         }
         // LOD：概览数据按需加载。初始子图只有抽样小样本，首次进入概览时
-        // 再请求大样本（分层抽样 2 万节点量级）并与现有缓存合并，之后复用
-        try {
-            await this.ensureOverviewData();
-        } catch (error) {
-            console.error('加载全图概览数据失败:', error);
-            this.showMessage('加载全图概览数据失败: ' + error.message);
-            return;
+        // 再请求大样本（分层抽样 2 万节点量级）并与现有缓存合并，之后复用。
+        // SQL 查询结果已是完整结果集，跳过合并以免把全图抽样数据混入查询结果。
+        if (!options.skipEnsureData) {
+            try {
+                await this.ensureOverviewData();
+            } catch (error) {
+                console.error('加载全图概览数据失败:', error);
+                this.showMessage('加载全图概览数据失败: ' + error.message);
+                return;
+            }
         }
         const Overview = window.KnowledgeGraphOverview;
         if (!Overview || !Overview.isSupported()) {
@@ -1114,8 +1116,10 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.renderLegend();
 
             // 复用概览实例：destroy 后用同一容器重建，确保拿到查询结果的全新数据
+            this.shadowRoot.querySelector('#queryTableWrap')?.classList.remove('open');
             this.destroyOverview();
-            await this.enterOverview();
+            this.viewMode = 'subgraph';
+            await this.enterOverview({ skipEnsureData: true });
             if (meta) {
                 meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms`;
                 meta.className = 'query-result-meta ok';

@@ -348,7 +348,9 @@ public class GraphQueryService {
             String inList = buildInList(chunk);
             String sql = "SELECT * FROM " + edgePath + " WHERE " + meta.sourceColumn + " IN (" + inList + ")"
                     + " OR " + meta.targetColumn + " IN (" + inList + ") LIMIT " + cap + ";";
-            edges.addAll(executeRecords(sql));
+            for (Map<String, Object> record : executeRecords(sql)) {
+                edges.add(toG6Edge(record, edgePath, meta));
+            }
         }
         // 去重（同一条边可能在多个分块里出现）
         Map<String, Map<String, Object>> unique = new LinkedHashMap<>();
@@ -493,6 +495,11 @@ public class GraphQueryService {
 
     private static String edgeKey(Map<String, Object> record, String path,
                                   KnowledgeGraphService.EdgeTableMeta meta) {
+        if (record.containsKey("source") && record.containsKey("target")) {
+            return String.valueOf(record.get("source")) + "\u0000"
+                    + String.valueOf(record.get("target")) + "\u0000"
+                    + String.valueOf(record.get("label"));
+        }
         return String.valueOf(cellValue(record, path, meta.sourceColumn)) + "\u0000"
                 + String.valueOf(cellValue(record, path, meta.targetColumn)) + "\u0000"
                 + String.valueOf(cellValue(record, path, meta.typeColumn));
