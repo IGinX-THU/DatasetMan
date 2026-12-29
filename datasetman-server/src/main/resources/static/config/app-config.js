@@ -5,8 +5,8 @@
 window.AppConfig = {
     // API基础配置
     api: {
-        // baseURL: 'http://124.65.131.2:18081', // 可配置的API域名
-        baseURL: 'http://localhost:8081', // 可配置的API域名
+        // baseURL: 'http://localhost:8081', // 可配置的API域名
+        baseURL: window.location.origin, // 可配置的API域名
         // 前端请求超时时间（毫秒），建议略小于后端超时时间
         timeout: 300000,
         headers: {
@@ -185,6 +185,8 @@ window.AppConfig = {
             sample: '/api/knowledge-graph/sample',
             neighbors: '/api/knowledge-graph/neighbors',
             'query-graph': '/api/knowledge-graph/query-graph',
+            'query-graph-stream': '/api/knowledge-graph/query-graph-stream',
+            'query-graph-full-stream': '/api/knowledge-graph/query-graph-full-stream',
             'query-multi': '/api/knowledge-graph/query-multi',
             'cypher': '/api/knowledge-graph/cypher',
             'index-status': '/api/knowledge-graph/index-status',

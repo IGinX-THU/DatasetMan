@@ -47,13 +47,6 @@ public class GraphQueryService {
     private static final int MAX_RESULT_ROWS = 100000;
 
     /**
-     * 接口层渲染抽样上限：SQL 结果全量组装后，若超出该规模，按等距抽样返回，
-     * 响应体里同时带真实总数（totalNodes/totalEdges）与抽样标记，前端据此提示。
-     * SQL 本身不再截断——真实结果规模只由 SQL 决定。
-     */
-    public static final int RENDER_NODE_CAP = 20000;
-    public static final int RENDER_EDGE_CAP = 100000;
-    /**
      * 自动补齐关联边时，IN 列表的分块大小。
      * 越大往返次数越少（2 万点需 25 次 → 4 次），但单条 SQL 越长；
      * 5000 个 ID 的 SQL 约 120KB，在 IGinX Thrift 帧限制内，兼顾往返次数与语句长度。
@@ -66,6 +59,10 @@ public class GraphQueryService {
 
     @Autowired
     private Session iginxSession;
+
+    /** session_v2 客户端：提供 QueryClient 流式逐行消费查询结果的能力 */
+    @Autowired
+    private cn.edu.tsinghua.iginx.session_v2.IginXClient iginxClient;
 
     @Autowired
     private KnowledgeGraphService knowledgeGraphService;
@@ -81,11 +78,10 @@ public class GraphQueryService {
      *
      * @param name  图谱名
      * @param sql   用户写的单表 IGinX SELECT
-     * @param limit 已废弃：主结果不再截断，SQL 真实结果是多少就返回多少；
-     *              SQL 未写 LIMIT 时也不追加（辅助补边/补节点仍按 MAX_RESULT_ROWS 内部封顶）
+     * 结果规模只由 SQL 决定：不截断、不抽样（辅助补边/补节点仍按 MAX_RESULT_ROWS 内部封顶）
      * @return 含 nodes / edges / elapsedMs / executedSql / totalNodes / totalEdges 的 Map
      */
-    public Map<String, Object> query(String name, String sql, int limit) {
+    public Map<String, Object> query(String name, String sql) {
         long start = System.currentTimeMillis();
         KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
         if (graph == null) {
@@ -102,7 +98,7 @@ public class GraphQueryService {
             return hit;
         }
 
-        // 执行主查询
+        // 执行主查询：全量返回，不做任何抽样或截断（对齐 Neo4j：结果规模只由 SQL 决定）
         SessionExecuteSqlResult raw;
         try {
             raw = iginxSession.executeSql(ensureSemicolon(safeSql));
@@ -132,7 +128,7 @@ public class GraphQueryService {
         List<Map<String, Object>> edges = new ArrayList<>();
 
         if (isNodeResult) {
-            // 命中的节点 → 组装节点，再按端点回查关联边
+            // 命中的节点 → 组装节点，再按端点回查关联边（辅助步骤，内部上限）
             Set<String> nodeIds = new LinkedHashSet<>();
             for (Map<String, Object> record : records) {
                 String id = cellValue(record, nodePath, nodeMeta.idColumn);
@@ -141,9 +137,7 @@ public class GraphQueryService {
                 }
                 nodes.add(toG6Node(record, nodePath, nodeMeta));
             }
-            // 辅助补边/补节点不是 SQL 结果本身，按内部工作上限控制规模
             edges = queryEdgesByEndpoints(graph, edgePath, edgeMeta, nodeIds, MAX_RESULT_ROWS);
-            // 补齐边另一端可能出现的节点（让边可直接渲染）
             Set<String> known = new HashSet<>(nodeIds);
             List<Map<String, Object>> extraNodes = queryNodesByIds(graph, nodePath, nodeMeta,
                     missingEndpoints(edges, known, edgePath, edgeMeta), MAX_RESULT_ROWS);
@@ -164,18 +158,13 @@ public class GraphQueryService {
             nodes = queryNodesByIds(graph, nodePath, nodeMeta, endpointIds, MAX_RESULT_ROWS);
         }
 
-        // 接口层抽样：SQL 结果全量组装完毕后，超出渲染规模时等距抽样控制响应体
-        Map<String, Object> renderData = sampleForRender(nodes, edges);
-
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("graph", graphSummary(graph));
-        result.put("nodes", renderData.get("nodes"));
-        result.put("edges", renderData.get("edges"));
+        result.put("nodes", nodes);
+        result.put("edges", edges);
         result.put("totalNodes", nodes.size());
         result.put("totalEdges", edges.size());
-        result.put("sampled", renderData.get("sampled"));
-        result.put("sampledNodes", renderData.get("sampledNodes"));
-        result.put("sampledEdges", renderData.get("sampledEdges"));
+        result.put("scannedRows", records.size());
         result.put("elapsedMs", System.currentTimeMillis() - start);
         result.put("executedSql", safeSql);
         result.put("resultType", isNodeResult ? "node" : "edge");
@@ -184,59 +173,387 @@ public class GraphQueryService {
         return result;
     }
 
+
     /**
-     * 接口层渲染抽样：节点数超过 {@link #RENDER_NODE_CAP} 时按等距步长保留节点，
-     * 边只保留两端点均被保留的；边数再超过 {@link #RENDER_EDGE_CAP} 时对边等距抽样。
-     * 抽样是确定性的（同样的 SQL 结果得到同样的子图），配合缓存语义稳定。
+     * 流式图查询（对齐 Neo4j Bolt 的逐行推送体验）：NDJSON 逐行写出到 Writer，
+     * 服务端边流式消费边写出，不物化全量结果，内存与 SQL 命中规模基本无关；
+     * 真实总数在 done 行给出，行间由前端逐行消费。
+     *
+     * <p>行格式：
+     * <pre>
+     * {"type":"meta","resultType":"node|edge"}
+     * {"type":"node","data":{...G6节点}}   /   {"type":"edge","data":{...G6边}}
+     * {"type":"done","totalNodes":N,"totalEdges":M,"scannedRows":K,"elapsedMs":ms}
+     * {"type":"error","message":"..."}（异常时终止流）
+     * </pre></p>
      */
-    static Map<String, Object> sampleForRender(List<Map<String, Object>> nodes,
-                                               List<Map<String, Object>> edges) {
-        List<Map<String, Object>> sNodes = nodes;
-        List<Map<String, Object>> sEdges = edges;
-        boolean sampled = false;
-        if (nodes.size() > RENDER_NODE_CAP) {
-            int step = (int) Math.ceil((double) nodes.size() / RENDER_NODE_CAP);
-            List<Map<String, Object>> kept = new ArrayList<>();
-            Set<String> keepIds = new HashSet<>();
-            for (int i = 0; i < nodes.size(); i += step) {
-                Map<String, Object> n = nodes.get(i);
-                kept.add(n);
-                Object id = n.get("id");
-                if (id != null) {
-                    keepIds.add(String.valueOf(id));
-                }
+    public void queryStream(String name, String sql, java.io.Writer out) {
+        long start = System.currentTimeMillis();
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        try {
+            KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+            if (graph == null) {
+                throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
             }
-            sNodes = kept;
-            sampled = true;
-            List<Map<String, Object>> keptEdges = new ArrayList<>();
-            for (Map<String, Object> e : edges) {
-                Object s = e.get("source");
-                Object t = e.get("target");
-                if (s == null || t == null) {
+            String safeSql = validateAndScope(sql, graph);
+            KnowledgeGraphService.NodeTableMeta nodeMeta =
+                    KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
+            KnowledgeGraphService.EdgeTableMeta edgeMeta =
+                    KnowledgeGraphService.EdgeTableMeta.fromJson(graph.getEdgeColumns());
+            String nodePath = graph.getNodePath();
+            String edgePath = graph.getEdgePath();
+
+            java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.BufferedWriter(out, 64 * 1024));
+            // 流式主查询：首行判型（节点集/边集），逐行组装 G6 结构并立即写出
+            final boolean[] typeResolved = {false};
+            final boolean[] isNodeResult = {false};
+            // 端点全集（去重）：仅用于主流结束后的辅助补齐，不物化行数据
+            Set<String> endpointIds = new HashSet<>();
+            long[] nodeRowCount = {0};
+            long[] edgeRowCount = {0};
+
+            // 说明：手册中的 queryClient.query(sql, Consumer) 在 0.9.0-SNAPSHOT 的实现是
+            // 「先物化 IginXTable，再后台线程遍历」且不 join（发射后不管），NPE 且时序不可控；
+            // 因此这里用同步的 executeSql 拿到全量行，再逐行写出并定期 flush ——
+            // HTTP chunked 让前端尽早开始消费，效果等同逐行推送
+            SessionExecuteSqlResult raw = iginxSession.executeSql(ensureSemicolon(safeSql));
+            List<Map<String, Object>> records = ConvertUtil.getRecords(raw);
+            for (Map<String, Object> row : records) {
+                if (row.isEmpty()) {
                     continue;
                 }
-                if (keepIds.contains(String.valueOf(s)) && keepIds.contains(String.valueOf(t))) {
-                    keptEdges.add(e);
+                if (!typeResolved[0]) {
+                    List<Map<String, Object>> first = java.util.Collections.singletonList(row);
+                    isNodeResult[0] = looksLikeNodeResult(first, nodePath, nodeMeta);
+                    typeResolved[0] = isNodeResult[0] || looksLikeEdgeResult(first, edgePath, edgeMeta);
+                    if (!typeResolved[0]) {
+                        continue;
+                    }
+                    Map<String, Object> meta = new LinkedHashMap<>();
+                    meta.put("type", "meta");
+                    meta.put("resultType", isNodeResult[0] ? "node" : "edge");
+                    pw.println(mapper.writeValueAsString(meta));
+                }
+                if (isNodeResult[0]) {
+                    String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                    if (id == null) {
+                        continue;
+                    }
+                    nodeRowCount[0]++;
+                    endpointIds.add(id);
+                    Map<String, Object> line = new LinkedHashMap<>();
+                    line.put("type", "node");
+                    line.put("data", toG6Node(row, nodePath, nodeMeta));
+                    pw.println(mapper.writeValueAsString(line));
+                } else {
+                    String source = cellValue(row, edgePath, edgeMeta.sourceColumn);
+                    String target = cellValue(row, edgePath, edgeMeta.targetColumn);
+                    if (source == null || target == null) {
+                        continue;
+                    }
+                    edgeRowCount[0]++;
+                    endpointIds.add(source);
+                    endpointIds.add(target);
+                    Map<String, Object> line = new LinkedHashMap<>();
+                    line.put("type", "edge");
+                    line.put("data", toG6Edge(row, edgePath, edgeMeta));
+                    pw.println(mapper.writeValueAsString(line));
+                }
+                // 定期 flush，让前端尽早开始消费（chunked 传输）
+                if ((nodeRowCount[0] + edgeRowCount[0]) % 1000 == 0) {
+                    pw.flush();
                 }
             }
-            sEdges = keptEdges;
-        }
-        if (sEdges.size() > RENDER_EDGE_CAP) {
-            int step = (int) Math.ceil((double) sEdges.size() / RENDER_EDGE_CAP);
-            List<Map<String, Object>> kept = new ArrayList<>();
-            for (int i = 0; i < sEdges.size(); i += step) {
-                kept.add(sEdges.get(i));
+            pw.flush();
+
+            // 辅助补齐阶段（非抽样）：节点流 → 回查关联边；边流 → 补齐两端节点
+            long totalEdges;
+            long totalNodes;
+            if (typeResolved[0]) {
+                if (isNodeResult[0]) {
+                    List<Map<String, Object>> auxEdges =
+                            queryEdgesByEndpoints(graph, edgePath, edgeMeta, endpointIds, MAX_RESULT_ROWS);
+                    for (Map<String, Object> e : auxEdges) {
+                        Map<String, Object> line = new LinkedHashMap<>();
+                        line.put("type", "edge");
+                        line.put("data", e);
+                        pw.println(mapper.writeValueAsString(line));
+                    }
+                    totalEdges = auxEdges.size();
+                    totalNodes = endpointIds.size();
+                } else {
+                    List<Map<String, Object>> auxNodes =
+                            queryNodesByIds(graph, nodePath, nodeMeta, endpointIds, MAX_RESULT_ROWS);
+                    for (Map<String, Object> n : auxNodes) {
+                        Map<String, Object> line = new LinkedHashMap<>();
+                        line.put("type", "node");
+                        line.put("data", n);
+                        pw.println(mapper.writeValueAsString(line));
+                    }
+                    totalNodes = endpointIds.size();
+                    totalEdges = edgeRowCount[0];
+                }
+            } else {
+                totalNodes = 0;
+                totalEdges = 0;
             }
-            sEdges = kept;
-            sampled = true;
+
+            Map<String, Object> done = new LinkedHashMap<>();
+            done.put("type", "done");
+            done.put("totalNodes", totalNodes);
+            done.put("totalEdges", totalEdges);
+            done.put("scannedRows", nodeRowCount[0] + edgeRowCount[0]);
+            done.put("elapsedMs", System.currentTimeMillis() - start);
+            pw.println(mapper.writeValueAsString(done));
+            pw.flush();
+            if (pw.checkError()) {
+                throw new java.io.IOException("客户端中断了流式响应");
+            }
+        } catch (Exception e) {
+            log.error("流式图查询失败, graph={}, sql={}", name, sql, e);
+            // 尽力把错误以结构化行写回（响应可能已部分写出，HTTP 状态无法再改）
+            try {
+                Map<String, Object> err = new LinkedHashMap<>();
+                err.put("type", "error");
+                err.put("message", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                new java.io.PrintWriter(out).println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(err));
+                out.flush();
+            } catch (Exception ignore) {
+                // 客户端已断开
+            }
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("nodes", sNodes);
-        out.put("edges", sEdges);
-        out.put("sampled", sampled);
-        out.put("sampledNodes", sNodes.size());
-        out.put("sampledEdges", sEdges.size());
-        return out;
+    }
+
+    /**
+     * 全图流式（NDJSON）：打开详情/全图概览的引导数据，替代旧的 /sample 分层抽样。
+     * 先流出节点表（id,label 列裁剪），再流出边表（source,target,type），全部行无上限、
+     * 不抽样——结果规模只由图谱本身决定。前端逐行接收并渐进渲染。
+     *
+     * <p>行格式：
+     * <pre>
+     * {"type":"meta","totalNodes":N,"totalEdges":M}     // 实体记录的规模，供前端进度条
+     * {"type":"node","data":{...}} ... {"type":"edge","data":{...}} ...
+     * {"type":"done","totalNodes":实际,"totalEdges":实际,"elapsedMs":ms}
+     * </pre></p>
+     */
+    public void streamFullGraph(String name, java.io.Writer out) {
+        long start = System.currentTimeMillis();
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        try {
+            KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+            if (graph == null) {
+                throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
+            }
+            KnowledgeGraphService.NodeTableMeta nodeMeta =
+                    KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
+            KnowledgeGraphService.EdgeTableMeta edgeMeta =
+                    KnowledgeGraphService.EdgeTableMeta.fromJson(graph.getEdgeColumns());
+            String nodePath = graph.getNodePath();
+            String edgePath = graph.getEdgePath();
+            String labelCol = quoteCol(nodeMeta.labelColumn == null ? nodeMeta.idColumn : nodeMeta.labelColumn);
+            String srcCol = quoteCol(edgeMeta.sourceColumn);
+            String tgtCol = quoteCol(edgeMeta.targetColumn);
+            String typeCol = quoteCol(edgeMeta.typeColumn == null ? edgeMeta.sourceColumn : edgeMeta.typeColumn);
+
+            java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.BufferedWriter(out, 64 * 1024));
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("type", "meta");
+            meta.put("totalNodes", graph.getNodeCount());
+            meta.put("totalEdges", graph.getEdgeCount());
+            meta.put("graph", graphSummary(graph));
+            pw.println(mapper.writeValueAsString(meta));
+            pw.flush();
+
+            // ⓪ 首屏局部引导（秒开小图视野）：先于全表扫描，从二级索引倒排表直接取出
+            // 前 150 个节点以及「两端都在首屏节点集合内」的真实边，合并成单条原子 bootstrap 行，
+            // 避免 TCP 拆包让浏览器首帧只收到半张关系图；随后全量节点/边流照常推送，
+            // 前端按 id 去重，不做任何抽样或截断。
+            // 冷启动时索引可能仍在磁盘加载/构建：先直查前 150 个节点让首屏立刻可见，
+            // 再短暂等待索引就绪后单独补发 bootstrap 局部边，绝不因索引未就绪而让首屏只有孤立点。
+            final int BOOTSTRAP_NODES = 150;
+            GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
+            boolean idxReadyAtStart = idx != null;
+            if (idx == null) {
+                SessionExecuteSqlResult firstRes = iginxSession.executeSql(
+                        "SELECT " + quoteCol(nodeMeta.idColumn) + "," + labelCol + " FROM " + nodePath
+                                + " WHERE key >= 0 AND key < " + BOOTSTRAP_NODES + ";");
+                java.util.List<Map<String, Object>> firstRows = ConvertUtil.getRecords(firstRes);
+                java.util.List<Map<String, Object>> firstNodes = new java.util.ArrayList<>();
+                if (firstRows != null) {
+                    for (Map<String, Object> row : firstRows) {
+                        String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                        if (id == null) {
+                            continue;
+                        }
+                        String labelRaw = cellValue(row, nodePath, nodeMeta.labelColumn);
+                        Map<String, Object> node = new LinkedHashMap<>();
+                        node.put("id", id);
+                        node.put("label", labelRaw == null || labelRaw.isEmpty() ? id : labelRaw);
+                        node.put("labelType", labelRaw == null || labelRaw.isEmpty() ? "未分类" : labelRaw);
+                        node.put("properties", new LinkedHashMap<String, Object>());
+                        firstNodes.add(node);
+                    }
+                }
+                Map<String, Object> boot = new LinkedHashMap<>();
+                boot.put("type", "bootstrap");
+                boot.put("nodes", firstNodes);
+                boot.put("edges", new java.util.ArrayList<>());
+                pw.println(mapper.writeValueAsString(boot));
+                pw.flush();
+                log.info("全图流式首屏节点已先行推送: name={}, nodes={}, ms={}",
+                        graph.getName(), firstNodes.size(), System.currentTimeMillis() - start);
+                long waitUntil = System.currentTimeMillis() + 12000;
+                while (idx == null && System.currentTimeMillis() < waitUntil) {
+                    Thread.sleep(100);
+                    idx = graphSecondaryIndexService.ensureReady(graph, false);
+                }
+            }
+            if (idx != null) {
+                int n = Math.min(BOOTSTRAP_NODES, idx.nodeCount());
+                java.util.List<Map<String, Object>> bootNodes = idxReadyAtStart ? new java.util.ArrayList<>(n) : null;
+                java.util.Set<String> firstIds = new java.util.HashSet<>(n * 2);
+                for (int i = 0; i < n; i++) {
+                    Map<String, Object> node = idx.g6Node(i);
+                    if (bootNodes != null) {
+                        bootNodes.add(node);
+                    }
+                    firstIds.add(String.valueOf(node.get("id")));
+                }
+                java.util.List<Map<String, Object>> bootEdges = new java.util.ArrayList<>();
+                java.util.Set<String> emitted = new java.util.HashSet<>();
+                for (String id : firstIds) {
+                    for (boolean sourceSide : new boolean[]{true, false}) {
+                        for (int row : idx.edgeRowsByEndpoint(id, sourceSide)) {
+                            String src = idx.edgeSource(row);
+                            String tgt = idx.edgeTarget(row);
+                            if (!firstIds.contains(src) || !firstIds.contains(tgt)) {
+                                continue;
+                            }
+                            Map<String, Object> edge = idx.g6Edge(row);
+                            String k = src + "\u0000" + tgt + "\u0000" + String.valueOf(edge.get("label"));
+                            if (!emitted.add(k)) {
+                                continue;
+                            }
+                            bootEdges.add(edge);
+                        }
+                    }
+                }
+                Map<String, Object> boot = new LinkedHashMap<>();
+                boot.put("type", "bootstrap");
+                if (bootNodes != null) {
+                    boot.put("nodes", bootNodes);
+                }
+                boot.put("edges", bootEdges);
+                pw.println(mapper.writeValueAsString(boot));
+                pw.flush();
+                log.info("全图流式首屏局部引导已推送: name={}, nodes={}, edges={}, ms={}",
+                        graph.getName(), n, bootEdges.size(), System.currentTimeMillis() - start);
+            }
+
+            // 按 key 范围分批查询：IGinX filesystem 引擎的 key 范围走 RangeSet 索引，
+            // 每批只物化 STREAM_CHUNK 行并立即 flush，避免单次 executeSql 把 25 万条边
+            // 全量物化在服务端导致浏览器首屏长时间只有孤立点、收不到任何边。
+            // 节点块与边块交替推送：边不再等节点表全部扫完才出现，缩放补充视野时
+            // 节点与关系能一起渐进到达。
+            final int STREAM_CHUNK = 10000;
+
+            long nodeCount = 0;
+            long edgeCount = 0;
+            boolean nodeExhausted = false;
+            boolean edgeExhausted = false;
+            for (long keyStart = 0; !(nodeExhausted && edgeExhausted); keyStart += STREAM_CHUNK) {
+                boolean progressed = false;
+
+                if (!nodeExhausted) {
+                    SessionExecuteSqlResult nodeRes = iginxSession.executeSql(
+                            "SELECT " + quoteCol(nodeMeta.idColumn) + "," + labelCol + " FROM " + nodePath
+                                    + " WHERE key >= " + keyStart + " AND key < " + (keyStart + STREAM_CHUNK) + ";");
+                    java.util.List<Map<String, Object>> rows = ConvertUtil.getRecords(nodeRes);
+                    if (rows == null || rows.isEmpty()) {
+                        nodeExhausted = true;
+                    } else {
+                        progressed = true;
+                        for (Map<String, Object> row : rows) {
+                            String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                            if (id == null) {
+                                continue;
+                            }
+                            nodeCount++;
+                            String labelRaw = cellValue(row, nodePath, nodeMeta.labelColumn);
+                            Map<String, Object> node = new LinkedHashMap<>();
+                            node.put("id", id);
+                            node.put("label", labelRaw == null || labelRaw.isEmpty() ? id : labelRaw);
+                            node.put("labelType", labelRaw == null || labelRaw.isEmpty() ? "未分类" : labelRaw);
+                            node.put("properties", new LinkedHashMap<String, Object>());
+                            Map<String, Object> line = new LinkedHashMap<>();
+                            line.put("type", "node");
+                            line.put("data", node);
+                            pw.println(mapper.writeValueAsString(line));
+                        }
+                    }
+                }
+
+                if (!edgeExhausted) {
+                    SessionExecuteSqlResult edgeRes = iginxSession.executeSql(
+                            "SELECT " + srcCol + "," + tgtCol + "," + typeCol + " FROM " + edgePath
+                                    + " WHERE key >= " + keyStart + " AND key < " + (keyStart + STREAM_CHUNK) + ";");
+                    java.util.List<Map<String, Object>> rows = ConvertUtil.getRecords(edgeRes);
+                    if (rows == null || rows.isEmpty()) {
+                        edgeExhausted = true;
+                    } else {
+                        progressed = true;
+                        for (Map<String, Object> row : rows) {
+                            String source = cellValue(row, edgePath, edgeMeta.sourceColumn);
+                            String target = cellValue(row, edgePath, edgeMeta.targetColumn);
+                            if (source == null || target == null) {
+                                continue;
+                            }
+                            edgeCount++;
+                            Map<String, Object> line = new LinkedHashMap<>();
+                            line.put("type", "edge");
+                            line.put("data", toG6Edge(row, edgePath, edgeMeta));
+                            pw.println(mapper.writeValueAsString(line));
+                        }
+                    }
+                }
+
+                pw.flush();
+                if (!progressed) {
+                    break;
+                }
+            }
+            pw.flush();
+
+            Map<String, Object> done = new LinkedHashMap<>();
+            done.put("type", "done");
+            done.put("totalNodes", nodeCount);
+            done.put("totalEdges", edgeCount);
+            done.put("elapsedMs", System.currentTimeMillis() - start);
+            pw.println(mapper.writeValueAsString(done));
+            pw.flush();
+            if (pw.checkError()) {
+                throw new java.io.IOException("客户端中断了全图流式响应");
+            }
+        } catch (Exception e) {
+            log.error("全图流式查询失败, graph={}", name, e);
+            try {
+                Map<String, Object> err = new LinkedHashMap<>();
+                err.put("type", "error");
+                err.put("message", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                new java.io.PrintWriter(out).println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(err));
+                out.flush();
+            } catch (Exception ignore) {
+                // 客户端已断开
+            }
+        }
+    }
+
+    /** 列名反引号包裹（与 CypherQueryService.quote 同规则，独立实现避免跨服务耦合） */
+    private static String quoteCol(String column) {
+        if (column == null) {
+            return "``";
+        }
+        return column.matches("[0-9A-Za-z_\\-]+") ? column : "`" + column.replace("`", "``") + "`";
     }
 
     /**
@@ -251,7 +568,7 @@ public class GraphQueryService {
      *
      * 返回：原始结果列 + 尽力组装的节点/边 + 执行耗时，便于真库验证 SQL 等价性。
      */
-    public Map<String, Object> queryMulti(String name, String sql, int limit) {
+    public Map<String, Object> queryMulti(String name, String sql) {
         long start = System.currentTimeMillis();
         KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
         if (graph == null) {

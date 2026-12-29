@@ -55,7 +55,7 @@ public class CypherQueryService {
     private static final Pattern REL_PAT = Pattern.compile(
             "(<)?\\s*-\\[\\s*(\\w*)\\s*(?::\\s*([\\w|]+))?\\s*(\\*(\\d*)\\.\\.(\\d+)|\\*(\\d+)|\\*)?\\s*\\]-(>)?");
 
-    public Map<String, Object> query(String name, String cypher, int limit) {
+    public Map<String, Object> query(String name, String cypher) {
         long start = System.currentTimeMillis();
         KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
         if (graph == null) {
@@ -68,8 +68,8 @@ public class CypherQueryService {
             result.put("cypher", cypher);
             return result;
         }
-        String sql = toIginxSql(graph, st, limit);
-        Map<String, Object> result = graphQueryService.queryMulti(name, sql, limit);
+        String sql = toIginxSql(graph, st);
+        Map<String, Object> result = graphQueryService.queryMulti(name, sql);
         result.put("cypher", cypher);
         result.put("translatedSql", sql);
         if (st.graphMode) {
@@ -324,7 +324,7 @@ public class CypherQueryService {
 
     // ---------------------------------------------------------------- SQL 翻译
 
-    private String toIginxSql(KnowledgeGraphEntity graph, CypherStatement st, int limit) {
+    private String toIginxSql(KnowledgeGraphEntity graph, CypherStatement st) {
         KnowledgeGraphService.NodeTableMeta nodeMeta =
                 KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
         KnowledgeGraphService.EdgeTableMeta edgeMeta =
@@ -573,17 +573,10 @@ public class CypherQueryService {
                 edgeByKey.put(key, edge);
             }
         }
-        List<Map<String, Object>> nodeList = new ArrayList<>(nodeById.values());
-        List<Map<String, Object>> edgeList = new ArrayList<>(edgeByKey.values());
-        // 接口层抽样与 SQL 图查询同一套上限与语义
-        Map<String, Object> renderData = GraphQueryService.sampleForRender(nodeList, edgeList);
-        result.put("nodes", renderData.get("nodes"));
-        result.put("edges", renderData.get("edges"));
-        result.put("totalNodes", nodeList.size());
-        result.put("totalEdges", edgeList.size());
-        result.put("sampled", renderData.get("sampled"));
-        result.put("sampledNodes", renderData.get("sampledNodes"));
-        result.put("sampledEdges", renderData.get("sampledEdges"));
+        result.put("nodes", new ArrayList<>(nodeById.values()));
+        result.put("edges", new ArrayList<>(edgeByKey.values()));
+        result.put("totalNodes", nodeById.size());
+        result.put("totalEdges", edgeByKey.size());
         result.put("mode", "graph");
         result.put("resultType", "node");
     }

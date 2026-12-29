@@ -1,153 +1,100 @@
 package com.tsinghua.service;
 
 import lombok.extern.slf4j.Slf4j;
-import org.ehcache.Cache;
-import org.ehcache.PersistentCacheManager;
-import org.ehcache.config.builders.CacheConfigurationBuilder;
-import org.ehcache.config.builders.CacheManagerBuilder;
-import org.ehcache.config.builders.ResourcePoolsBuilder;
-import org.ehcache.config.units.EntryUnit;
-import org.ehcache.config.units.MemoryUnit;
-import org.ehcache.expiry.Expirations;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.PreDestroy;
-import java.io.File;
-import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 图谱查询结果缓存（对照 Neo4j 对比结论的 P0 优化）。
  *
  * <p>filesystem 引擎存在秒级乃至十秒级查询延迟抖动，报告 §6.5 指出只有缓存命中路径
  * 能确定性做到 &lt;100ms。缓存键包含「图谱名 + 数据版本 + 查询类型 + SQL/参数 + 上限」，
- * 导入/删除图谱时按图谱名主动失效。</p>
+ * 导入/删除图谱时按图谱名主动失效；版本变化也会让旧键自然失效。</p>
  *
- * <p>存储分层（Ehcache 3.8，防 OOM）：
+ * <p>存储形态：纯内存（ConcurrentHashMap），无磁盘层。命中结果带 cacheHit=true 标记，
+ * 前端会显示「缓存命中」角标，控制台日志同步输出，可随时分辨结果来源。</p>
+ *
+ * <p>内存安全约束（防 OOM）：
  * <ul>
- *   <li>堆内热层仅 8 条，堆压力与结果大小无关；</li>
- *   <li>主体走磁盘层 256MB（默认 {@code ~/.datasetman/query-cache}，可用系统属性
- *       {@code datasetman.query-cache.dir} 覆盖），重启后缓存仍有效；</li>
- *   <li>单条结果估算超过 {@link #MAX_ENTRY_CHARS} 字符不入缓存；</li>
- *   <li>结果对象必须是标准 Serializable 结构（Map/List/String/Number），否则跳过缓存。</li>
+ *   <li>全局估算字符预算 {@link #MAX_TOTAL_CHARS}，超预算按「最近未使用优先」逐条淘汰；</li>
+ *   <li>单条估算超过 {@link #MAX_ENTRY_CHARS} 直接不入缓存；</li>
+ *   <li>估算覆盖图模式（nodes/edges）与表格模式（rows/columns）两种结果形态；</li>
+ *   <li>写入段串行化，避免并发写入瞬间越过预算。</li>
  * </ul></p>
- *
- * <p>失效语义：TTL 5 分钟；图谱导入/删除时按图谱名前缀主动清空。若绕过本系统直接改写
- * IGinX 数据，重启前磁盘层可能保留旧结果（图谱 id 在键中，正常导入会生成新 id 不受影响）。</p>
  */
 @Slf4j
 @Service
 public class GraphQueryCacheService {
 
-    /** 缓存 TTL（分钟） */
-    private static final long TTL_MINUTES = 5;
-    /** 堆内热层条目数 */
-    private static final int HEAP_ENTRIES = 8;
-    /** 磁盘层容量（MB） */
-    private static final int DISK_MB = 256;
-    /** 单条结果粗估上限（字符数），约对应 4MB JSON 文本 */
+    /** 缓存 TTL（毫秒） */
+    private static final long TTL_MS = 5L * 60 * 1000;
+    /** 最大缓存条目数（超出后按 LRU 淘汰） */
+    private static final int MAX_ENTRIES = 64;
+    /** 单条结果粗估上限（字符数）：约对应 4MB JSON 文本 */
     private static final int MAX_ENTRY_CHARS = 4 * 1024 * 1024;
+    /** 全局估算字符预算：所有条目之和不得超过，约对应 64MB JSON 文本、Java 堆占用约 128~192MB */
+    private static final int MAX_TOTAL_CHARS = 64 * 1024 * 1024;
 
-    public static final String CACHE_NAME = "graphQueryCache";
+    private final ConcurrentHashMap<String, Entry> cache = new ConcurrentHashMap<>();
 
-    private final PersistentCacheManager cacheManager;
-    private final Cache<String, Serializable> cache;
-    private final boolean diskEnabled;
+    public static class Entry {
+        final Object value;
+        final long expireAt;
+        final int weightChars;
+        volatile long lastAccess;
 
-    @SuppressWarnings("unchecked")
-    public GraphQueryCacheService() {
-        PersistentCacheManager mgr = null;
-        Cache<String, Serializable> c = null;
-        boolean disk = false;
-        try {
-            mgr = (PersistentCacheManager) CacheManagerBuilder.newCacheManagerBuilder()
-                    .with(CacheManagerBuilder.persistence(cacheDir()))
-                    .withCache(CACHE_NAME, CacheConfigurationBuilder
-                            .newCacheConfigurationBuilder(
-                                    String.class, Serializable.class,
-                                    ResourcePoolsBuilder.newResourcePoolsBuilder()
-                                            .heap(HEAP_ENTRIES, EntryUnit.ENTRIES)
-                                            .disk(DISK_MB, MemoryUnit.MB, true))
-                            .withExpiry(Expirations.timeToLiveExpiration(
-                                    org.ehcache.expiry.Duration.of(TTL_MINUTES, java.util.concurrent.TimeUnit.MINUTES))))
-                    .build(true);
-            c = mgr.getCache(CACHE_NAME, String.class, Serializable.class);
-            disk = true;
-            log.info("图谱查询缓存已启用磁盘层: dir={}, diskMB={}, heapEntries={}",
-                    cacheDir(), DISK_MB, HEAP_ENTRIES);
-        } catch (Exception e) {
-            log.warn("磁盘缓存初始化失败，退化为纯堆内缓存（8 条）: {}", e.getMessage());
-            try {
-                mgr = (PersistentCacheManager) CacheManagerBuilder.newCacheManagerBuilder()
-                        .withCache(CACHE_NAME, CacheConfigurationBuilder
-                                .newCacheConfigurationBuilder(
-                                        String.class, Serializable.class,
-                                        ResourcePoolsBuilder.newResourcePoolsBuilder()
-                                                .heap(HEAP_ENTRIES, EntryUnit.ENTRIES))
-                                .withExpiry(Expirations.timeToLiveExpiration(
-                                        org.ehcache.expiry.Duration.of(TTL_MINUTES, java.util.concurrent.TimeUnit.MINUTES))))
-                        .build(true);
-                c = mgr.getCache(CACHE_NAME, String.class, Serializable.class);
-                disk = false;
-            } catch (Exception e2) {
-                log.error("缓存初始化彻底失败，查询将不做缓存: {}", e2.getMessage(), e2);
-                mgr = null;
-                c = null;
-            }
+        Entry(Object value, long expireAt, int weightChars) {
+            this.value = value;
+            this.expireAt = expireAt;
+            this.weightChars = weightChars;
+            this.lastAccess = expireAt - TTL_MS;
         }
-        this.cacheManager = mgr;
-        this.cache = c;
-        this.diskEnabled = disk;
-    }
-
-    private static File cacheDir() {
-        String dir = System.getProperty("datasetman.query-cache.dir");
-        if (dir == null || dir.isEmpty()) {
-            dir = System.getProperty("user.home") + File.separator + ".datasetman" + File.separator + "query-cache";
-        }
-        return new File(dir);
     }
 
     public Object get(String key) {
-        if (cache == null || key == null) {
+        Entry e = cache.get(key);
+        if (e == null) {
             return null;
         }
-        return cache.get(key);
+        if (System.currentTimeMillis() > e.expireAt) {
+            cache.remove(key, e);
+            return null;
+        }
+        e.lastAccess = System.currentTimeMillis();
+        return e.value;
     }
 
     public void put(String key, Object value) {
-        if (cache == null || key == null || value == null) {
+        if (key == null || value == null) {
             return;
         }
-        int chars = estimatedSize(value);
-        if (chars <= 0 || chars > MAX_ENTRY_CHARS) {
+        int weight = estimatedSize(value);
+        if (weight <= 0 || weight > MAX_ENTRY_CHARS) {
             return;
         }
-        if (!(value instanceof Serializable)) {
-            // 磁盘层要求可序列化；含不可序列化字段的结果直接跳过，不影响正确性
-            return;
-        }
-        try {
-            cache.put(key, (Serializable) value);
-        } catch (Exception e) {
-            // 个别字段不可序列化等场景：放弃该条缓存，不影响查询主流程
-            log.debug("缓存写入失败（忽略）: key={}, err={}", key, e.getMessage());
+        // 写入段串行化：预算扣减 + LRU 淘汰需要原子完成，查询缓存写入频率很低，无性能影响
+        synchronized (this) {
+            evictExpired();
+            evictToBudget(weight);
+            cache.put(key, new Entry(value, System.currentTimeMillis() + TTL_MS, weight));
         }
     }
 
     /** 图谱数据变更（导入/删除）时清空该图谱的全部缓存 */
     public void invalidateGraph(String name) {
-        if (cache == null || name == null) {
+        if (name == null) {
             return;
         }
         String prefix = name + "|";
         List<String> removed = new ArrayList<>();
-        for (Cache.Entry<String, Serializable> e : cache) {
-            if (e.getKey() != null && e.getKey().startsWith(prefix)) {
-                removed.add(e.getKey());
+        for (String key : cache.keySet()) {
+            if (key.startsWith(prefix)) {
+                removed.add(key);
             }
         }
         for (String key : removed) {
@@ -159,30 +106,59 @@ public class GraphQueryCacheService {
     }
 
     public Map<String, Object> stats() {
+        long now = System.currentTimeMillis();
+        int live = 0;
+        long totalChars = 0;
+        for (Entry e : cache.values()) {
+            if (now <= e.expireAt) {
+                live++;
+                totalChars += e.weightChars;
+            }
+        }
         Map<String, Object> s = new LinkedHashMap<>();
-        if (cache == null) {
-            s.put("enabled", false);
-            return s;
-        }
-        int entries = 0;
-        for (Cache.Entry<String, Serializable> ignored : cache) {
-            entries++;
-        }
-        s.put("enabled", true);
-        s.put("diskEnabled", diskEnabled);
-        s.put("entries", entries);
-        s.put("heapEntries", HEAP_ENTRIES);
-        s.put("diskMb", DISK_MB);
+        s.put("liveEntries", live);
+        s.put("totalEstimatedChars", totalChars);
+        s.put("maxTotalChars", MAX_TOTAL_CHARS);
         s.put("maxEntryChars", MAX_ENTRY_CHARS);
-        s.put("ttlMinutes", TTL_MINUTES);
-        s.put("cacheDir", diskEnabled ? cacheDir().getAbsolutePath() : null);
+        s.put("maxEntries", MAX_ENTRIES);
+        s.put("ttlMs", TTL_MS);
         return s;
     }
 
-    @PreDestroy
-    public void shutdown() {
-        if (cacheManager != null) {
-            cacheManager.close();
+    /** 清掉已过期条目，回收预算 */
+    private void evictExpired() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Entry> e : cache.entrySet()) {
+            if (now > e.getValue().expireAt) {
+                cache.remove(e.getKey(), e.getValue());
+            }
+        }
+    }
+
+    /** 全局预算 / 条目数双约束：按最近未使用优先逐条淘汰 */
+    private void evictToBudget(int incomingChars) {
+        while (true) {
+            long total = incomingChars;
+            for (Entry e : cache.values()) {
+                total += e.weightChars;
+            }
+            boolean overEntries = cache.size() >= MAX_ENTRIES;
+            boolean overBudget = total > MAX_TOTAL_CHARS;
+            if (!overEntries && !overBudget) {
+                return;
+            }
+            String victim = null;
+            long oldest = Long.MAX_VALUE;
+            for (Map.Entry<String, Entry> e : cache.entrySet()) {
+                if (e.getValue().lastAccess < oldest) {
+                    oldest = e.getValue().lastAccess;
+                    victim = e.getKey();
+                }
+            }
+            if (victim == null) {
+                return;
+            }
+            cache.remove(victim);
         }
     }
 

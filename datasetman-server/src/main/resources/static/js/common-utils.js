@@ -10,6 +10,11 @@
  * @param {number} duration - 显示时长（毫秒），默认3000
  */
 function showToast(message, type = 'success', duration = 3000) {
+    // 全局 chokepoint：所有 toast 都同步打控制台，消息消失后仍可回溯
+    try {
+        const logger = type === 'error' ? console.error : console.log;
+        logger('[Toast]', message);
+    } catch (e) { /* ignore */ }
     // Create toast container if it doesn't exist
     let toastContainer = document.querySelector('.global-toast-container');
     if (!toastContainer) {

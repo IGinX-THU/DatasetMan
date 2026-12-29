@@ -61,6 +61,20 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 基准不随相机历史漂移，每轮切换所需缩放距离恒定。
      */
     static get NODE_BASE_PX() { return 22; }   // G6 defaultNode.size
+
+    /** 全图流式的浏览器渲染上限（达到即主动断流防 OOM；与 Sigma 实测 5w 节点 / 20w 边档位对齐） */
+    static get FULL_STREAM_MAX_NODES() { return 50000; }
+    static get FULL_STREAM_MAX_EDGES() { return 200000; }
+    /** 全图流式的内存加载上限（只约束边；节点超档位后跳过剩余节点行但边必须收全，否则概览没有连线） */
+    static get FULL_STREAM_LOAD_EDGES() { return 500000; }
+    /**
+     * 固定全局布局的渐进拉远（模拟在一张完整全图上从局部缩小看全貌）：
+     * 每个节点按 ID 哈希落在全图固定坐标，初始相机只框住中心 ~OVERVIEW_INIT_NODES 个节点，
+     * 流式数据增量灌入，用户缩小相机自然逐步看到更多节点，直到全貌。
+     */
+    static get OVERVIEW_INIT_NODES() { return 150; }
+    /** 固定全局布局点距：按全图节点数推算圆盘半径，节点坐标由其 ID 哈希唯一决定 */
+    static get FULL_LAYOUT_SPACING() { return 12; }
     // 缩小侧：以 T 为中心的滞回带（√1.5 ≈ 1.225 倍），保证触发后不会立刻反向回跳
     static get SWITCH_HYSTERESIS() { return 1.5; }
     // 放大侧：相对 T 的倍率。调大 = 概览要放得更大才进子图（3.0 → 约 6 档滚轮、节点 ≈11.5px）
@@ -404,6 +418,36 @@ class KnowledgeGraphDetail extends HTMLElement {
                     z-index: 1;
                     overflow: hidden;
                     background: #f5f7fa;
+                    opacity: 0;
+                    transition: opacity .5s ease;
+                }
+                #overviewContainer.ready { opacity: 1; }
+
+                .stream-progress {
+                    position: absolute;
+                    left: 50%; top: 50%;
+                    transform: translate(-50%, -50%);
+                    z-index: 5;
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 8px 16px;
+                    border-radius: 20px;
+                    background: rgba(255, 255, 255, .92);
+                    box-shadow: 0 4px 16px rgba(15, 23, 42, .1);
+                    font-size: 12px;
+                    color: #4b5563;
+                    pointer-events: none;
+                    transition: opacity .45s ease, transform .45s ease;
+                }
+                .stream-progress.hidden {
+                    opacity: 0;
+                    transform: translate(-50%, -42%);
+                }
+                .stream-progress .spinner {
+                    width: 14px; height: 14px;
+                    border-width: 2px;
+                    margin: 0;
                 }
 
                 /* Sigma 把鼠标交互（拖拽/滚轮/点击）绑在最上层的 canvas.sigma-mouse 上，
@@ -782,6 +826,10 @@ class KnowledgeGraphDetail extends HTMLElement {
                             <div class="spinner"></div>
                             <div class="loading-text" id="loadingText">正在加载知识图谱...</div>
                         </div>
+                        <div class="stream-progress hidden" id="streamProgress">
+                            <div class="spinner"></div>
+                            <span id="streamProgressText">正在流式加载局部视野...</span>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -964,56 +1012,447 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
-     * 概览数据按需加载：初始子图只有 sample 小样本（150 节点），
-     * 首次进入概览时请求大样本（分层抽样，2 万节点量级）并与现有缓存合并：
-     * 节点按 id 去重、边去重、邻接索引增量维护。之后「返回子图/再次进概览」直接复用缓存。
+     * 概览数据按需加载：全图流式已在打开详情时启动（幂等），等首批到位即可渲染。
      */
     async ensureOverviewData() {
-        const TARGET_SIZE = 20000;
-        const MIN_NODES_BEFORE_FETCH = 2000;
-        if (this.allNodes && this.allNodes.length >= MIN_NODES_BEFORE_FETCH) {
-            return; // 缓存已足够（已加载过概览数据）
+        if (this._fullStreamState === 'active' || this._fullStreamState === 'done') {
+            return;
         }
-        this.showLoading('正在加载全图概览数据...');
-        let result;
-        try {
-            result = await window.AppConfig.get('knowledgeGraph', 'sample', {
-                name: this.graphName,
-                size: TARGET_SIZE
-            });
-        } finally {
-            this.hideLoading();
+        await this.startFullGraphStream(150);
+    }
+
+    /**
+     * 启动全图流式（幂等，对齐 Neo4j Bolt 推送）：节点表全量 → 边表全量逐行推送，
+     * 去重累积进内存；达到内存上限（防 OOM）主动断流。
+     * 渲染采用固定全图坐标 + 视口懒加载：首批 ~150 点即锁定局部视野，后台流只累积数据到内存；
+     * 只有用户滚轮缩放/平移时，才把新进入视野的节点/边增量灌入画布，绝不一次渲染全图。
+     * @param {number} threshold 首批项数：达到即 resolve（首屏 150，供打开详情立即渲染）
+     */
+    startFullGraphStream(threshold = 150) {
+        if (this._fullStreamState === 'active') {
+            return this._fullStreamFirstBatch || Promise.resolve();
         }
-        if (result.code !== 200 || !result.data) {
-            throw new Error(result.message || '加载概览数据失败');
+        if (this._fullStreamState === 'done') {
+            return Promise.resolve();
         }
-        const d = result.data;
-        const nodeById = this.nodeById || new Map();
-        const newNodes = (d.nodes || []).filter(n => {
-            const k = String(n.id);
-            if (nodeById.has(k)) return false;
-            nodeById.set(k, n);
-            return true;
+        this._fullStreamState = 'active';
+        this._firstBatchThreshold = threshold;
+        this._fullStreamCapped = false;
+        this._updateStreamProgress(true);
+        // 每次启动生成独立世代号：切换面板/图谱时旧流被 abort，其 finally 绝不能
+        // 解析新请求的 first-batch Promise，否则新请求会带着空数据提前放行。
+        const streamId = (this._fullStreamSeq = (this._fullStreamSeq || 0) + 1);
+        let resolveFirst;
+        this._fullStreamFirstBatch = new Promise(r => { resolveFirst = r; });
+        const firstBatchResolve = () => {
+            if (resolveFirst) { const f = resolveFirst; resolveFirst = null; f(); }
+        };
+        this._fullStreamFirstBatchResolve = firstBatchResolve;
+
+        this.streamFullGraph().then(done => {
+            if (this._fullStreamSeq !== streamId) return;
+            this._fullStreamState = 'done';
+            this._fullStreamFirstBatchResolve = null;
+            console.log(`[知识图谱] 全图流式完成：${done.totalNodes} 节点 / ${done.totalEdges} 边 · ${done.elapsedMs}ms（渲染仍由缩放懒加载驱动）`);
+            this._updateStreamProgress(false);
+        }).catch(err => {
+            // 切换右侧面板/图谱时 hide()→destroyGraph() 会主动 abort 流式请求，
+            // 这是正常取消，不是加载失败，不能弹错误提示
+            const aborted = err && (err.name === 'AbortError'
+                || /aborted/i.test(String(err.message || ''))
+                || (this._fullStreamAbort && this._fullStreamAbort.signal.aborted));
+            if (aborted) {
+                console.log('[知识图谱] 全图流式已主动中断（切换面板/图谱），不作为错误处理');
+                return;
+            }
+            if (this._fullStreamSeq !== streamId) return;
+            this._fullStreamState = 'failed';
+            this._updateStreamProgress(false);
+            this._fullStreamFirstBatchResolve = null;
+            console.error('[知识图谱] 全图流式加载失败:', err);
+            this.showMessage('全图流式加载失败: ' + err.message);
+        }).finally(() => {
+            // 只解析本次启动的 Promise，绝不触碰后来新请求的 resolver
+            firstBatchResolve();
+            if (this._fullStreamFirstBatchResolve === firstBatchResolve) {
+                this._fullStreamFirstBatchResolve = null;
+            }
         });
+        return this._fullStreamFirstBatch;
+    }
+
+    /** 全图固定圆盘半径（由 meta 总节点数决定，加载过程中恒定不变） */
+    _fullLayoutRadius() {
+        const n = Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length, 1);
+        return KnowledgeGraphDetail.FULL_LAYOUT_SPACING * Math.sqrt(n / Math.PI);
+    }
+
+    /**
+     * 节点在全图中的固定坐标：按流式到达序号沿黄金角螺旋铺开（Vogel 圆盘）。
+     * 前 150 个节点天然聚在中心一小块，后续节点一圈圈向外扩展；坐标一经分配终身不变，
+     * 用户拉远相机即是在同一张固定全图上从局部逐步看到全貌。
+     */
+    _globalPos(node) {
+        if (!this._posById) this._posById = new Map();
+        const s = String(node.id);
+        const cached = this._posById.get(s);
+        if (cached) return cached;
+        const R = this._fullLayoutRadius();
+        // 按流式到达序号沿黄金角螺旋铺开（Vogel 圆盘）：前 150 个节点天然聚在中心一小块，
+        // 后续节点一圈圈向外扩展，固定坐标终身不变，缩放拉远即是从局部看全貌
+        const total = Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length, 1);
+        const k = this._posSeq || 0;
+        this._posSeq = k + 1;
+        const rr = R * Math.sqrt((k + 0.5) / total);
+        const th = k * 2.399963229728653; // 黄金角，均匀无斜带
+        const pos = {
+            id: s,
+            x: rr * Math.cos(th),
+            y: rr * Math.sin(th),
+            label: node.label,
+            labelType: node.labelType,
+            properties: node.properties || {}
+        };
+        this._posById.set(s, pos);
+        return pos;
+    }
+
+    /** 概览画布尺寸（用于把「首屏 ~150 节点」换算成 Sigma 相机 ratio） */
+    _overviewCanvasSize() {
+        const el = this.shadowRoot && this.shadowRoot.querySelector('#overviewContainer');
+        const w = (el && el.clientWidth) || 1000;
+        const h = (el && el.clientHeight) || 540;
+        return { w, h, min: Math.min(w, h) };
+    }
+
+    /**
+     * 初始近景相机 ratio：R=12*√(n/π) 时节点密度为 1/144（单位²），
+     * Sigma ratio=1 视口约 (2R*1.4)²·W·H/min²，故视野内节点数 ≈ 2.5·n·(W·H/min²)·ratio²。
+     * 令其等于 OVERVIEW_INIT_NODES，即可稳定首屏只看到约 150 个节点的局部视野。
+     */
+    _initialViewRatio() {
+        const n = Math.max(Number(this.totalNodes) || 0, 1);
+        const { w, h, min } = this._overviewCanvasSize();
+        const visibleFactor = 2.495 * (w * h / (min * min));
+        return Math.max(0.0005, Math.min(1,
+            Math.sqrt(KnowledgeGraphDetail.OVERVIEW_INIT_NODES / (visibleFactor * n))));
+    }
+
+    /**
+     * 初始渲染：在全图固定坐标中锚定一个种子节点，取它周围 ~150 个节点作为首屏局部视野，
+     * 相机拉近到这一小块；之后用户缩小即在这张固定全图上逐步拉远看全貌（绝不重排、绝不重置相机）。
+     */
+    _renderInitialOverview() {
+        if (!this.allNodes || !this.allNodes.length) return;
+        const R = this._fullLayoutRadius();
+        const ratio = this._initialViewRatio();
+        // 秒开原则：只处理首批 OVERVIEW_INIT_NODES 条！后台已到达的数万条节点
+        // 留待流式/缩放懒加载，绝不在打开瞬间一次性算坐标并排序全量数据。
+        const cap = Math.min(KnowledgeGraphDetail.OVERVIEW_INIT_NODES, this.allNodes.length);
+        const nodes = this.allNodes.slice(0, cap).map(raw => this._globalPos(raw));
+        const inView = new Set(nodes.map(n => String(n.id)));
+        const edges = (this.allEdges || []).filter(e =>
+            inView.has(String(e.source)) && inView.has(String(e.target)));
+        this._overviewSub = { nodes, edges };
+        let cx = 0, cy = 0;
+        for (const n of nodes) { cx += n.x; cy += n.y; }
+        if (nodes.length) { cx /= nodes.length; cy /= nodes.length; }
+        this._overviewOpts = {
+            fixedLayout: true,
+            radius: R,
+            viewRatio: ratio,
+            viewCenter: { x: cx, y: cy },
+            totalNodes: Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length)
+        };
+        this._lastSettleRatio = ratio; // 首次拉远即可判定缩放方向（渲染上限提示用）
+        this._appendedNodeKeys = new Set(nodes.map(n => String(n.id)));
+        this._appendedEdgeKeys = new Set(edges.map(e => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`));
+        this.destroyOverview();
+        this.enterOverview({ skipEnsureData: true }).catch(err =>
+            console.error('[知识图谱] 初始概览渲染失败:', err));
+    }
+
+    /** 流式/缩放过渡提示：非阻塞小胶囊随流实时更新计数，流结束淡出，避免空白到成图的突兀跳变 */
+    _updateStreamProgress(visible, text) {
+        const el = this.shadowRoot && this.shadowRoot.querySelector('#streamProgress');
+        if (!el) return;
+        this._zoomLoading = visible && !!text;
+        if (visible) {
+            el.classList.remove('hidden');
+            if (text) {
+                const txt = this.shadowRoot.querySelector('#streamProgressText');
+                if (txt) txt.textContent = text;
+            } else {
+                this._updateStreamProgressText();
+            }
+        } else {
+            el.classList.add('hidden');
+        }
+    }
+
+    _updateStreamProgressText() {
+        if (this._zoomLoading) return; // 缩放 loading 期间不被流式计数覆盖
+        const txt = this.shadowRoot && this.shadowRoot.querySelector('#streamProgressText');
+        if (!txt) return;
+        const n = (this.allNodes || []).length, e = (this.allEdges || []).length;
+        txt.textContent = e > 0
+            ? `正在流式加载局部视野... ${n.toLocaleString('zh-CN')} 节点 / ${e.toLocaleString('zh-CN')} 边`
+            : `正在流式加载局部视野... ${n.toLocaleString('zh-CN')} 节点`;
+    }
+
+    /**
+     * 缩放驱动的视口懒加载：只在用户滚轮缩放/平移停更后，把「当前视野内」尚未渲染的节点/边
+     * 增量灌入 Sigma 图；后台流已到但仍在视野外的数据绝不提前渲染，绝不一次铺满全图。
+     * 相机由用户掌控，新节点沿用固定全图坐标，既有节点位置终身不变。
+     */
+    _lazyAppendInView(rescanAll = false) {
+        const ov = this.overview;
+        if (!ov || !ov._fixedLayout || !ov._viewBBox || this._switching) return;
+        const MAX_N = KnowledgeGraphDetail.FULL_STREAM_MAX_NODES;
+        const MAX_E = KnowledgeGraphDetail.FULL_STREAM_MAX_EDGES;
+        const b = ov._viewBBox;
+        // 缩放方向（ratio 增大 = 拉远）：渲染上限提示只在「拉远」时给出，放大不提示
+        const camRatio = ov.getCameraRatio ? ov.getCameraRatio() : (ov._camRatio || 1);
+        const zoomedOut = rescanAll && this._lastSettleRatio != null
+            && camRatio > this._lastSettleRatio * 1.02;
+        if (rescanAll) this._lastSettleRatio = camRatio;
+        const allNodes = this.allNodes || [];
+        const allEdges = this.allEdges || [];
+        const nodeKeys = this._appendedNodeKeys || new Set();
+        const edgeKeys = this._appendedEdgeKeys || new Set();
+        const newNodes = [], newEdges = [];
+        // append-only 游标：常规流增量只扫新到的行，避免每 400ms 全量重扫 10 万条边
+        for (let i = rescanAll ? 0 : (this._lazyNodeCursor || 0); i < allNodes.length; i++) {
+            if (nodeKeys.size >= MAX_N) break;
+            const raw = allNodes[i];
+            const k = String(raw.id);
+            if (nodeKeys.has(k)) continue;
+            const n = this._globalPos(raw);
+            if (n.x < b.minX || n.x > b.maxX || n.y < b.minY || n.y > b.maxY) continue;
+            nodeKeys.add(k);
+            newNodes.push(n);
+        }
+        this._lazyNodeCursor = allNodes.length;
+        for (let i = rescanAll ? 0 : (this._lazyEdgeCursor || 0); i < allEdges.length; i++) {
+            if (edgeKeys.size >= MAX_E) break;
+            const e = allEdges[i];
+            const k = `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`;
+            if (edgeKeys.has(k)) continue;
+            if (!nodeKeys.has(String(e.source)) || !nodeKeys.has(String(e.target))) continue;
+            edgeKeys.add(k);
+            newEdges.push(e);
+        }
+        this._lazyEdgeCursor = allEdges.length;
+        this._appendedNodeKeys = nodeKeys;
+        this._appendedEdgeKeys = edgeKeys;
+        // 渲染上限（防浏览器崩溃）：触顶后仍有剩余数据、且拉远让「已渲染圆盘之外的空白区域」
+        // 暴露进视野时才提示；放大或在已渲染区域内部缩放都不打扰，全图已加载完也不打扰。
+        // 几何判定：视口四角离图心最远距离超过已渲染圆盘半径 = 视野内出现空白环。
+        const totalForCap = Math.max(Number(this.totalNodes) || 0, allNodes.length, 1);
+        const nodeRemaining = totalForCap - nodeKeys.size;
+        const edgeRemaining = Math.max(Number(this.totalEdges) || 0, allEdges.length) - edgeKeys.size;
+        let capExposed = false;
+        if (rescanAll && (nodeRemaining > 0 || edgeRemaining > 0)
+            && (nodeKeys.size >= MAX_N || edgeKeys.size >= MAX_E)) {
+            const R = this._fullLayoutRadius();
+            const renderedRadius = R * Math.sqrt(Math.min(1, nodeKeys.size / totalForCap));
+            const cornerDist = Math.max(
+                Math.hypot(b.minX, b.minY), Math.hypot(b.minX, b.maxY),
+                Math.hypot(b.maxX, b.minY), Math.hypot(b.maxX, b.maxY));
+            capExposed = cornerDist > renderedRadius;
+        }
+        let capMessage = null;
+        if (rescanAll && zoomedOut && capExposed) {
+            const tn = Math.max(Number(this.totalNodes) || 0, allNodes.length);
+            const te = Math.max(Number(this.totalEdges) || 0, allEdges.length);
+            capMessage = `已到浏览器渲染上限：${nodeKeys.size.toLocaleString('zh-CN')}/${tn.toLocaleString('zh-CN')} 节点、`
+                + `${edgeKeys.size.toLocaleString('zh-CN')}/${te.toLocaleString('zh-CN')} 边（上限 ${MAX_N.toLocaleString('zh-CN')} 节点 / `
+                + `${MAX_E.toLocaleString('zh-CN')} 边，防止浏览器崩溃），剩余数据无法继续加载，请用查询圈定范围后查看`;
+        }
+        // 缩放 loading 只在真有内容要补充（或有上限提示）时出现，放大到已加载区域不闪 loading
+        if (rescanAll && (newNodes.length || newEdges.length || capMessage)) {
+            clearTimeout(this._zoomHideTimer);
+            this._updateStreamProgress(true, '正在累计关系并补充当前视野...');
+        }
+        if (!newNodes.length && !newEdges.length) {
+            if (capMessage) this.showMessage(capMessage);
+            if (rescanAll && this._zoomLoading) {
+                clearTimeout(this._zoomHideTimer);
+                this._zoomHideTimer = setTimeout(() => {
+                    if (this._zoomLoading) this._updateStreamProgress(false);
+                }, 900);
+            }
+            return;
+        }
+        const added = ov.appendMore(newNodes, newEdges);
+        this.overviewNodeCount = Math.max(0, ov.graph.order - 4); // 减去 4 个隐藏锚点
+        this.overviewEdgeCount = ov.graph.size;
+        this.updateStats();
+        this.syncEdgeLevelButton();
+        // 缩放 loading 保持到本次增量落盘后短暂淡出；后台流式补充不打断它
+        if (rescanAll) {
+            clearTimeout(this._zoomHideTimer);
+            this._zoomHideTimer = setTimeout(() => {
+                if (this._zoomLoading) this._updateStreamProgress(false);
+            }, 900);
+        } else if (this.overviewEdgeCount > 0 && !this._zoomLoading) {
+            this._updateStreamProgress(false);
+        }
+        console.log(`[知识图谱] 缩放懒加载：+${added.nodes} 节点 / +${added.edges} 边`
+            + `（画布 ${this.overviewNodeCount} 节点 / ${this.overviewEdgeCount} 边，相机 ratio ${(ov.getCameraRatio ? ov.getCameraRatio() : 1).toFixed(4)}）`);
+        if (capMessage) this.showMessage(capMessage);
+    }
+
+    /**
+     * 全图流式接收（NDJSON）：节点表全量 → 边表全量，去重累积进内存并维护邻接索引。
+     * @returns {Promise<{totalNodes:number,totalEdges:number,elapsedMs:number}>}
+     */
+    async streamFullGraph() {
+        const MAX_NODES = KnowledgeGraphDetail.FULL_STREAM_MAX_NODES;
+        const MAX_EDGES = KnowledgeGraphDetail.FULL_STREAM_MAX_EDGES;
+        const controller = new AbortController();
+        this._fullStreamAbort = controller;
+        const streamId = this._fullStreamSeq;
+        const stale = () => controller.signal.aborted || this._fullStreamSeq !== streamId;
+        const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-full-stream');
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: this.graphName }),
+            signal: controller.signal
+        });
+        if (stale()) return { totalNodes: 0, totalEdges: 0, canceled: true };
+        if (!res.ok) throw new Error('全图流式请求失败: HTTP ' + res.status);
+        if (!res.body) throw new Error('当前浏览器不支持流式响应（response.body 为空）');
+
+        const nodeById = this.nodeById || new Map();
+        const adjacency = this.adjacency || new Map();
         const edgeKey = (e) => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`;
         const edgeSeen = new Set((this.allEdges || []).map(edgeKey));
-        const adjacency = this.adjacency || new Map();
-        const newEdges = (d.edges || []).filter(e => {
-            const k = edgeKey(e);
-            if (edgeSeen.has(k)) return false;
-            edgeSeen.add(k);
-            const src = String(e.source), dst = String(e.target);
-            if (adjacency.has(src)) adjacency.get(src).push(e); else adjacency.set(src, [e]);
-            if (adjacency.has(dst)) adjacency.get(dst).push(e); else adjacency.set(dst, [e]);
-            return true;
-        });
-        this.allNodes = (this.allNodes || []).concat(newNodes);
-        this.allEdges = (this.allEdges || []).concat(newEdges);
         this.nodeById = nodeById;
         this.adjacency = adjacency;
-        this.loadedNodeCount = this.allNodes.length;
-        this.hasMore = (d.hasMore !== false) && this.allNodes.length < (d.totalNodes || this.allNodes.length);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '', done = null, metaTotals = null;
+        const ingestNode = (data) => {
+            if (nodeById.size >= MAX_NODES) return; // 节点满额：跳过剩余节点行，边继续接收
+            const k = String(data.id);
+            if (!nodeById.has(k)) {
+                nodeById.set(k, data);
+                (this.allNodes = this.allNodes || []).push(data);
+                this._pendingItems = (this._pendingItems || 0) + 1;
+            }
+        };
+        const ingestEdge = (data) => {
+            const k = edgeKey(data);
+            if (!edgeSeen.has(k)) {
+                edgeSeen.add(k);
+                (this.allEdges = this.allEdges || []).push(data);
+                const src = String(data.source), dst = String(data.target);
+                if (adjacency.has(src)) adjacency.get(src).push(data); else adjacency.set(src, [data]);
+                if (adjacency.has(dst)) adjacency.get(dst).push(data); else adjacency.set(dst, [data]);
+                this._pendingItems = (this._pendingItems || 0) + 1;
+            }
+        };
+        const handle = (row) => {
+            if (stale()) return; // 旧流残留缓冲行绝不能污染新请求的数据与状态
+            if (row.type === 'meta') {
+                metaTotals = { totalNodes: Number(row.totalNodes) || 0, totalEdges: Number(row.totalEdges) || 0 };
+                this._streamGraphInfo = row.graph || {};
+                this.totalNodes = metaTotals.totalNodes;
+                this.totalEdges = metaTotals.totalEdges;
+            } else if (row.type === 'bootstrap') {
+                // 首屏局部小图（单条原子行，来自二级索引倒排表）：完整点边一次到位，
+                // 首帧即刻成图；后续全量流仍逐行推送并按 id 去重，不做抽样或截断
+                (row.nodes || []).forEach(ingestNode);
+                (row.edges || []).forEach(ingestEdge);
+                console.log(`[知识图谱] 首屏局部引导：${(row.nodes || []).length} 节点 / ${(row.edges || []).length} 边`);
+            } else if (row.type === 'node') {
+                ingestNode(row.data);
+            } else if (row.type === 'edge') {
+                ingestEdge(row.data);
+            } else if (row.type === 'done') {
+                done = row;
+            } else if (row.type === 'error') {
+                throw new Error(row.message || '全图流式失败');
+            }
+            // 首批到位（threshold 项）：放行首屏/概览先行渲染，流继续在后台累积
+            if (this._fullStreamFirstBatchResolve && (this._pendingItems || 0) >= (this._firstBatchThreshold || 150)) {
+                const r = this._fullStreamFirstBatchResolve;
+                this._fullStreamFirstBatchResolve = null;
+                r();
+            }
+            // 内存量级上限：只约束边。节点超档位后跳过剩余节点行（边行必须收全，
+            // 否则节点表先推完时正好满额断流 → 边为 0，概览全是孤立点）
+            this._skipRestNodes = nodeById.size >= MAX_NODES;
+            // 统计栏节流刷新：边表推送可能持续几十秒，期间让用户看到边数在涨
+            if ((this._pendingItems % 20000) === 0) this.updateStats();
+            // 流式增量只补充「当前视野内」的新节点与已渲染节点之间的新边：
+            // 首屏孤立点随边表到达自动长出关系，远处节点仍留待用户缩放懒加载
+            const now = Date.now();
+            if (now - (this._lastAppendAt || 0) > 1500) {
+                this._lastAppendAt = now;
+                this._lazyAppendInView();
+                this._updateStreamProgressText();
+            }
+            if (edgeSeen.size >= KnowledgeGraphDetail.FULL_STREAM_LOAD_EDGES) {
+                done = done || {
+                    totalNodes: nodeById.size,
+                    totalEdges: edgeSeen.size,
+                    elapsedMs: null,
+                    capped: true
+                };
+                try { controller.abort(); } catch (e) { /* ignore */ }
+            }
+        };
+        let aborted = false;
+        let parsedInFrame = 0;
+        try {
+            for (;;) {
+                if (stale()) return { totalNodes: 0, totalEdges: 0, canceled: true };
+                const { done: rdDone, value } = await reader.read();
+                if (rdDone || stale()) break;
+                buffer += decoder.decode(value, { stream: true });
+                let idx;
+                while ((idx = buffer.indexOf('\n')) >= 0) {
+                    const line = buffer.slice(0, idx).trim();
+                    buffer = buffer.slice(idx + 1);
+                    if (!line) continue;
+                    // 节点满额后免解析跳过剩余节点行（服务端行首恒为 {"type":"node"）
+                    if (this._skipRestNodes && line.startsWith('{"type":"node"')) continue;
+                    handle(JSON.parse(line));
+                    // 每解析 400 行让出主线程：首批 150 点一到就立刻渲染首屏，
+                    // 其余数万行在后台缓慢累积，不在打开瞬间把 UI 卡死
+                    if (++parsedInFrame >= 400) {
+                        parsedInFrame = 0;
+                        await new Promise(r => setTimeout(r, 0));
+                    }
+                }
+            }
+        } catch (err) {
+            if (controller.signal.aborted || this._fullStreamSeq !== streamId) {
+                aborted = true; // 切换面板/渲染上限触发的主动断流，属正常结束
+            } else {
+                throw err;
+            }
+        }
+        if (stale()) return { totalNodes: 0, totalEdges: 0, canceled: true };
+        this.loadedNodeCount = (this.allNodes || []).length;
+        this.hasMore = false;
+        this._lazyAppendInView();
         this.updateStats();
+        if (typeof this.renderLegend === 'function') this.renderLegend();
+        if (aborted || (done && done.capped)) {
+            this._fullStreamCapped = true;
+            const tn = metaTotals ? metaTotals.totalNodes : nodeById.size;
+            const te = metaTotals ? metaTotals.totalEdges : edgeSeen.size;
+            // 内存上限是后台加载的静默保护；用户可见的提示在缩放扩容触顶时给出
+            console.log(`[知识图谱] 全图流式达到内存上限：已加载 ${nodeById.size}/${tn} 节点、${edgeSeen.size}/${te} 边`
+                + `（上限 ${MAX_NODES} 节点 / ${MAX_EDGES} 边，防止浏览器崩溃）`);
+        }
+        if (!done) throw new Error('全图流异常终止（未收到 done 行）');
+        return done;
     }
 
     /**
@@ -1021,14 +1460,16 @@ class KnowledgeGraphDetail extends HTMLElement {
      * G6 实例不销毁，仅隐藏画布，「返回子图」时直接恢复原有布局与展开状态。
      */
     async enterOverview(options = {}) {
-        if (this.viewMode === 'overview' || this._switching) return;
+        // 注意：不能因 viewMode==='overview' 直接返回——缩放档位重建会先
+        // destroyOverview() 再走这里，早退会导致画布永久空白
+        if (this._switching) return;
         if (!this.allNodes || !this.allNodes.length) {
             this.showMessage('暂无可概览的图数据');
             return;
         }
-        // LOD：概览数据按需加载。初始子图只有抽样小样本，首次进入概览时
-        // 再请求大样本（分层抽样 2 万节点量级）并与现有缓存合并，之后复用。
-        // SQL 查询结果已是完整结果集，跳过合并以免把全图抽样数据混入查询结果。
+        // 固定全局布局：初始只渲染中心视野内 ~150 个节点，
+        // 流式增量灌入，用户缩小相机逐步拉远看全貌。
+        // SQL 查询结果已是完整结果集，跳过合并以免把全图流数据混入查询结果。
         if (!options.skipEnsureData) {
             try {
                 await this.ensureOverviewData();
@@ -1046,17 +1487,18 @@ class KnowledgeGraphDetail extends HTMLElement {
 
         this._switching = true;
         try {
+            // 固定全局布局：只渲染中心视野内的初始子集，之后随流式增量追加、随缩放拉远看全貌
+            const sub = this._overviewSub;
+            if (!sub) return;
             // 「返回子图 → 再次全图概览」：数据未变则直接复用已上传的 GPU 缓冲，瞬时切回
-            if (this.overview && this.overview.canReuse(this.allNodes, this.allEdges)) {
+            if (this.overview && this.overview.canReuse(sub.nodes, sub.edges)) {
                 this.viewMode = 'overview';
                 this.applyViewMode();
                 this.overview.resume();
                 return;
             }
 
-            this.showLoading('正在准备全图数据...');
-            // 让 loading 遮罩先绘制一帧，再进行同步的 GPU 上传
-            // rAF 在后台标签页可能不触发，加定时器兜底避免切换流程卡死
+            // 不弹全局遮罩：缩放扩容是渐进交互，遮罩会遮住画布造成“没图”的错觉
             await new Promise(resolve => {
                 let done = false;
                 const finish = () => { if (!done) { done = true; resolve(); } };
@@ -1079,13 +1521,13 @@ class KnowledgeGraphDetail extends HTMLElement {
                         this.hideTooltip();
                         if (this.overview) this.overview.clearSpotlight();
                     },
-                    // 全图概览充当 minimap/规模导航：单击节点 → 返回子图并搜索定位展开
-                    onOpenInSubgraph: (model) => this.openInSubgraph(model),
+                    // 单画布：单击节点只展示属性，不再切回力导子图
                     // LOD 档位变化 → 同步按钮文案与角标点亮数
                     onLodChange: () => this.syncEdgeLevelButton(),
                     onEdgeModeChange: () => this.syncEdgeLevelButton(),
-                    // 尺寸判据下钻：概览节点放大到子图尺度 → 以相机中心最近节点为种子切子图
-                    onZoomDrill: (nodeId, px) => this.drillToSubgraph(nodeId, px),
+                    // 用户缩放/平移停更后：按当前视野懒加载新进入视野的节点/边
+                    onCameraSettled: () => this._lazyAppendInView(true),
+                    // 单画布模式：不再因放大而下钻到力导子图，放大只减小渲染档位/看细节
                     // 两图共用同一套尺寸阈值（概览侧判定与宿主侧判定不会各算各的）
                     switchThresholds: () => this.switchThresholds(),
                     // 手动切换后短时间内抑制概览侧的自动下钻，避免刚点完就反向切回
@@ -1093,8 +1535,8 @@ class KnowledgeGraphDetail extends HTMLElement {
                 });
             }
 
-            const result = await this.overview.render(this.allNodes, this.allEdges,
-                (text) => this.showLoading(text));
+            const result = await this.overview.render(sub.nodes, sub.edges,
+                (text) => console.log('[知识图谱]', text), this._overviewOpts);
             this.overviewNodeCount = result.nodes;
             this.overviewEdgeCount = result.edges;
             // 冻结概览「初始视图（ratio=1）」的节点直径。必须在 render 完成后取真实统计值，
@@ -1103,7 +1545,9 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.viewMode = 'overview';
             this.applyViewMode();
             this.overview.resume();
-            this.hideLoading();
+            container.classList.add('ready');
+            // 首屏局部边已在渲染中：无需展示「正在加载」提示，大图余量在后台静默慢加载
+            if (this.overviewEdgeCount > 0) this._updateStreamProgress(false);
 
             // 区分「后端返回截断」与「LOD 边密度/悬空边跳过」，避免误导性提示
             const totalNodes = Number(this.totalNodes || 0);
@@ -1111,10 +1555,10 @@ class KnowledgeGraphDetail extends HTMLElement {
             const skipped = Number(result.skippedEdges || 0);
             const backendNodes = (this.allNodes || []).length;
             const backendEdges = (this.allEdges || []).length;
-            if (this._apiSampled && (totalNodes || totalEdges)) {
-                this.showMessage(`接口层抽样渲染：SQL 真实返回 ${totalNodes} 节点 / ${totalEdges} 边，`
-                    + `接口抽样后 ${backendNodes} 节点 / ${backendEdges} 边`
-                    + `（当前渲染 ${result.nodes} 节点 / ${result.edges} 边，跳过悬空边 ${skipped}）`);
+            if (this._dataSource !== 'query') {
+                // 固定全局坐标的渐进加载，不是截断，不弹提示
+                console.log(`[知识图谱] 概览初始视野：已加载 ${backendNodes}/${totalNodes} 节点 / ${backendEdges}/${totalEdges} 边`
+                    + `（当前渲染 ${result.nodes} 节点 / ${result.edges} 边，初始相机 ratio ${this._initialViewRatio().toFixed(4)}，跳过悬空边 ${skipped}）`);
             } else if ((totalNodes && backendNodes < totalNodes) || (totalEdges && backendEdges < totalEdges)) {
                 this.showMessage(`后端返回被截断：${backendNodes}/${totalNodes} 节点、${backendEdges}/${totalEdges} 边`
                     + `（当前渲染 ${result.nodes} 节点 / ${result.edges} 边，跳过悬空边 ${skipped}）`);
@@ -1124,9 +1568,8 @@ class KnowledgeGraphDetail extends HTMLElement {
         } catch (error) {
             console.error('全图概览渲染失败:', error);
             this.destroyOverview();
-            this.viewMode = 'subgraph';
+            this.viewMode = 'overview';
             this.applyViewMode();
-            this.hideLoading();
             this.showMessage('全图概览渲染失败: ' + error.message);
         } finally {
             this._switching = false;
@@ -1294,23 +1737,33 @@ class KnowledgeGraphDetail extends HTMLElement {
         try {
             const mode = (this.shadowRoot.querySelector('#queryMode')?.value || 'graph');
             const isCypher = /^\s*(OPTIONAL\s+)?MATCH\b/i.test(sql);
+            // 查询结果将替换内存数据：先停掉后台全图流，避免混流
+            this._fullStreamSeq = (this._fullStreamSeq || 0) + 1;
+            this._fullStreamFirstBatchResolve = null;
+            if (this._fullStreamAbort) { try { this._fullStreamAbort.abort(); } catch (e) { /* ignore */ } this._fullStreamAbort = null; }
+            this._fullStreamState = 'done';
+            this._overviewSub = null;
+            this._capToastShown = false;
+            this._fullStreamCapped = false;
             const t0 = performance.now();
-            const result = isCypher
-                ? await window.AppConfig.post('knowledgeGraph', 'cypher', {
-                    name: this.graphName, sql: sql
-                })
-                : mode === 'table'
-                    ? await window.AppConfig.post('knowledgeGraph', 'query-multi', {
+            let data;
+            if (isCypher || mode === 'table') {
+                const result = isCypher
+                    ? await window.AppConfig.post('knowledgeGraph', 'cypher', {
                         name: this.graphName, sql: sql
                     })
-                    : await window.AppConfig.post('knowledgeGraph', 'query-graph', {
+                    : await window.AppConfig.post('knowledgeGraph', 'query-multi', {
                         name: this.graphName, sql: sql
                     });
-            const wallMs = Math.round(performance.now() - t0);
-            if (result.code !== 200 || !result.data) {
-                throw new Error(result.message || '图查询失败');
+                if (result.code !== 200 || !result.data) {
+                    throw new Error(result.message || '图查询失败');
+                }
+                data = result.data;
+            } else {
+                // 流式图查询：NDJSON 逐行推送（对齐 Neo4j Bolt），客户端持有全量结果
+                data = await this.streamGraphQuery(sql);
             }
-            const data = result.data;
+            const wallMs = Math.round(performance.now() - t0);
             const serverMs = Number(data.elapsedMs) || 0;
             const cacheTag = data.cacheHit ? ' · 缓存命中' : (data.translatedSql ? ' · Cypher→SQL' : '');
 
@@ -1368,7 +1821,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             // 查询结果替换当前内存数据，然后用 Sigma 全图概览渲染（2 万+ 点边一次渲染）
             this.allNodes = nodes;
             this.allEdges = edges;
-            this._apiSampled = !!data.sampled;
+            this._dataSource = 'query';
             this.nodeById = new Map(nodes.map(n => [String(n.id), n]));
             this.adjacency = new Map();
             edges.forEach(e => {
@@ -1383,14 +1836,9 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.updateStats();
             this.renderLegend();
 
-            // 同步 G6 力导子图：切换回子图时展示查询结果，而非首屏旧抽样
-            await this.rebuildSubgraphFromResult(nodes, edges);
-
-            // 复用概览实例：destroy 后用同一容器重建，确保拿到查询结果的全新数据
+            // 单画布：查询结果同样按固定全局布局，从中心视野起步、缩小看全部结果
             this.shadowRoot.querySelector('#queryTableWrap')?.classList.remove('open');
-            this.destroyOverview();
-            this.viewMode = 'subgraph';
-            await this.enterOverview({ skipEnsureData: true });
+            this._renderInitialOverview();
             if (meta) {
                 meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms${cacheTag}${sampledTag}`;
                 console.log('[知识图谱]', meta.textContent);
@@ -1405,6 +1853,66 @@ class KnowledgeGraphDetail extends HTMLElement {
             this._queryBusy = false;
             this.hideLoading();
         }
+    }
+
+    /**
+     * 流式图查询（对齐 Neo4j Bolt 推送）：fetch reader 逐行接收 NDJSON，
+     * 客户端持有全量结果（服务端不抽样、不截断，结果规模只由 SQL 决定）。
+     * @returns {{nodes:Array, edges:Array, totalNodes:number, totalEdges:number, elapsedMs:number, scannedRows:number}}
+     */
+    async streamGraphQuery(sql) {
+        const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-stream');
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: this.graphName, sql })
+        });
+        if (!res.ok) {
+            throw new Error('流式查询请求失败: HTTP ' + res.status);
+        }
+        if (!res.body) {
+            throw new Error('当前浏览器不支持流式响应（response.body 为空）');
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        const nodeById = new Map();
+        const edgeByKey = new Map();
+        let done = null;
+        let buffer = '';
+        for (;;) {
+            const { done: rdDone, value } = await reader.read();
+            if (rdDone) break;
+            buffer += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, idx).trim();
+                buffer = buffer.slice(idx + 1);
+                if (!line) continue;
+                const row = JSON.parse(line);
+                if (row.type === 'node') {
+                    nodeById.set(String(row.data.id), row.data);
+                } else if (row.type === 'edge') {
+                    edgeByKey.set(row.data.source + '\u0000' + row.data.target + '\u0000' + (row.data.label || ''), row.data);
+                } else if (row.type === 'done') {
+                    done = row;
+                } else if (row.type === 'error') {
+                    throw new Error(row.message || '流式查询失败');
+                }
+                // meta 行仅含结果类型，前端无需单独处理
+            }
+        }
+        const nodes = Array.from(nodeById.values());
+        const edges = Array.from(edgeByKey.values());
+        console.log(`[知识图谱] 流式接收完成: ${nodes.length} 点 / ${edges.length} 边`
+            + (done ? `（服务端 ${done.elapsedMs}ms，扫描 ${done.scannedRows} 行）` : '（流异常终止）'));
+        return {
+            nodes,
+            edges,
+            totalNodes: done ? done.totalNodes : nodes.length,
+            totalEdges: done ? done.totalEdges : edges.length,
+            elapsedMs: done ? done.elapsedMs : null,
+            scannedRows: done ? done.scannedRows : null
+        };
     }
 
     /** 导出当前图数据（SQL 查询结果或首屏抽样）为 JSON / CSV */
@@ -1456,8 +1964,9 @@ class KnowledgeGraphDetail extends HTMLElement {
 
     /** SQL 查询结果同步到 G6 力导子图（与概览共享同一份结果数据） */
     async rebuildSubgraphFromResult(nodes, edges) {
+        // 首屏档位：只渲染 OVERVIEW_INIT_NODES 个节点，缩放扩容交给概览侧
         const sub = this.buildCappedSubgraph(nodes || [], edges || [],
-            KnowledgeGraphDetail.MAX_RENDER_NODES);
+            KnowledgeGraphDetail.OVERVIEW_INIT_NODES);
         const hideLabels = sub.nodes.length > KnowledgeGraphDetail.LABEL_MAX_NODES;
         this.destroyGraph();
         this.initGraph();
@@ -1492,6 +2001,8 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     backToSubgraph() {
         if (this.viewMode !== 'overview') return;
+        // 单画布模式：不再切回力导子图，仅按节点数量缩放档位
+        return;
         this.viewMode = 'subgraph';
         // 返回子图时保留聚光灯：再次进入概览可看到「我刚才在看哪」
         const bc = this.shadowRoot.querySelector('#breadcrumb');
@@ -1716,20 +2227,8 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 落点尺寸由 switchThresholds 给出的「目标图初始大小」决定，不看当前缩放状态。
      */
     toggleViewMode() {
-        // 手动入口始终优先：手动锁只压制「自动」判定，手动连点仅受 600ms 冷却约束（可立即反悔）
-        if (this._switching) return;
-        const now = Date.now();
-        if (this._lastModeSwitch && now - this._lastModeSwitch < KnowledgeGraphDetail.SWITCH_COOLDOWN_MS) return;
-        this._armManualLock();
-        this._pendingManualLock = true;   // 异步切换完成后重新起算锁定窗口
-        clearTimeout(this._zoomCheckTimer);
-        if (this.viewMode === 'subgraph') {
-            this.upgradeToOverview();
-        } else {
-            // 与 openInSubgraph（单击节点回填 ID + 定位展开）语义不同，这里只做纯视图切换
-            if (this.overview) this.overview.cancelDrill();
-            this.backToSubgraph();
-        }
+        // 单画布模式：不再在力导子图 / 全图概览间切换（渲染量由缩放档位决定）
+        return;
     }
 
     /** 子图节点缩小到全图概览的尺度 → 自动升级（wheel 缩小手势 / 缩小按钮，250ms 节流后判定） */
@@ -1914,16 +2413,19 @@ class KnowledgeGraphDetail extends HTMLElement {
     /** 同步工具栏按钮、提示文案、统计与画布可见性 */
     applyViewMode() {
         const $ = (id) => this.shadowRoot.querySelector(id);
-        const overview = this.viewMode === 'overview';
+        const overview = true; // 单画布：不再区分力导子图 / 全图概览
         const wrap = this.shadowRoot.querySelector('.graph-wrap');
-        if (wrap) wrap.dataset.mode = this.viewMode;
+        if (wrap) wrap.dataset.mode = 'overview';
         const show = (id, visible) => {
             const el = $(id);
             if (el) el.hidden = !visible;
         };
-        show('#relayoutBtn', !overview);   // 重新布局只对 G6 力导子图有意义
-        show('#overviewEdgesBtn', overview);
-        show('#edgeLevelBtn', overview);
+        show('#relayoutBtn', false);   // 单画布无 G6 力导重布局
+        show('#layoutSelect', false);  // G6 布局下拉
+        show('#edgeLabelBtn', false);  // G6 边标签
+        show('#modeLabel', false);     // 单画布无模式切换按钮
+        show('#overviewEdgesBtn', true);
+        show('#edgeLevelBtn', true);
         const edgeBtn = $('#overviewEdgesBtn');
         if (edgeBtn) {
             edgeBtn.textContent = (this.overview && this.overview.edgesHidden) ? '显示边' : '隐藏边';
@@ -1938,9 +2440,8 @@ class KnowledgeGraphDetail extends HTMLElement {
                 : '点击切换到全图概览（滚轮缩放自动切换仍可用）';
         }
         if ($('#graphHint')) {
-            $('#graphHint').innerHTML = overview
-                ? '远景只显示<b>高度数骨架</b>节点，滚轮放大逐步浮现更多；<b>放大到节点足够大自动进子图</b>；单击节点回子图定位；点击层级标签可手动切换'
-                : '滚轮缩放画布；<b>缩小到节点足够小自动切全图概览</b>；单击节点展开邻接；悬浮查看属性；点击层级标签可手动切换';
+            $('#graphHint').innerHTML = '固定全图坐标：<b>滚轮缩小</b>逐步拉远看全貌，'
+                + '<b>滚轮放大</b>看局部细节；单击节点查看属性；点击层级标签筛选';
         }
         this.updateOverviewBadge();
         this.updateStats();
@@ -1957,6 +2458,8 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     destroyOverview() {
+        const el = this.shadowRoot && this.shadowRoot.querySelector('#overviewContainer');
+        if (el) el.classList.remove('ready');
         if (this.overview) {
             try { this.overview.destroy(); } catch (e) { /* 忽略 */ }
             this.overview = null;
@@ -1978,7 +2481,8 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.render();
         this.initEventListeners();
         this.destroyGraph();
-        this.viewMode = 'subgraph';
+        // 单画布：始终使用 Sigma 统一画布，仅按节点数量缩放档位
+        this.viewMode = 'overview';
         this.graphName = name;
         // 选择器先只填当前图谱，展开时才按需拉取全量列表
         this._pickerLoaded = false;
@@ -2007,6 +2511,8 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.allEdges = null;
         this.nodeById = null;
         this.adjacency = null;   // 已单击展开过的节点
+        this._posById = null;    // 每张图谱独立一套固定坐标缓存
+        this._posSeq = 0;
 
         this.style.display = 'flex';
         this.setAttribute('show', '');
@@ -2020,32 +2526,25 @@ class KnowledgeGraphDetail extends HTMLElement {
                 this.hideLoading();
                 return;
             }
-            // LOD：初始只拉分层抽样小图（key 范围查询，秒级）；全图概览数据
-            // 在用户缩放到概览时由 ensureOverviewData() 按需加载并合并缓存
-            this.showLoading('正在加载知识图谱...');
-            const result = await window.AppConfig.get('knowledgeGraph', 'sample', {
-                name,
-                size: 150
-            });
-            if (result.code !== 200 || !result.data) {
-                throw new Error(result.message || '查询图数据失败');
-            }
-            const data = result.data;
+            // 打开详情即启动全图流式（对齐 Neo4j Bolt 推送），不再调用 /sample：
+            // 首屏拿到 ~150 点立即渲染固定全图中心视野；后台流继续累积，增量灌入直至全图
+            this._dataSource = 'stream';
+            await this.startFullGraphStream(150);
+            const data = {
+                nodes: this.allNodes || [],
+                edges: this.allEdges || [],
+                graph: this._streamGraphInfo || {},
+                totalNodes: this.totalNodes,
+                totalEdges: this.totalEdges
+            };
             this.renderMeta(data);
             this.renderQuickChips(data);
 
-            // 全量数据与邻接索引缓存到内存：后续单击展开直接查内存，无需再调接口
-            this.allNodes = data.nodes || [];
-            this.allEdges = data.edges || [];
-            this.nodeById = new Map(this.allNodes.map(n => [String(n.id), n]));
-            this.adjacency = new Map();
-            this.allEdges.forEach(e => {
-                const src = String(e.source), dst = String(e.target);
-                if (!this.adjacency.has(src)) this.adjacency.set(src, []);
-                if (!this.adjacency.has(dst)) this.adjacency.set(dst, []);
-                this.adjacency.get(src).push(e);
-                this.adjacency.get(dst).push(e);
-            });
+            // 全量数据与邻接索引已在流式接收中维护（去重 + 邻接索引）
+            this.allNodes = this.allNodes || [];
+            this.allEdges = this.allEdges || [];
+            this.nodeById = this.nodeById || new Map();
+            this.adjacency = this.adjacency || new Map();
             // 概览节点 size 由度数决定；抽样统计中位数，供概览构建前估算「切换后图的节点大小」
             const degSamples = [];
             for (let i = 0; i < this.allNodes.length; i += 4) {
@@ -2061,40 +2560,9 @@ class KnowledgeGraphDetail extends HTMLElement {
                 return;
             }
 
-            // 浏览器渲染上限：沿边滚雪球截取1000个节点的连通子图（类别多样、有连线）
-            const sub = this.buildCappedSubgraph(data.nodes || [], data.edges || [],
-                KnowledgeGraphDetail.MAX_RENDER_NODES);
-            const hideLabels = sub.nodes.length > KnowledgeGraphDetail.LABEL_MAX_NODES;
-
-            this.initGraph();
-            for (let i = 0; i < sub.nodes.length; i += KnowledgeGraphDetail.RENDER_BATCH_SIZE) {
-                await this.appendIncrementally(sub.nodes.slice(i, i + KnowledgeGraphDetail.RENDER_BATCH_SIZE), [],
-                    { skipLayout: true, hideLabels });
-                this.showLoading(`正在渲染节点 ${Math.min(i + KnowledgeGraphDetail.RENDER_BATCH_SIZE, sub.nodes.length)}/${sub.nodes.length} ...`);
-            }
-            const edgeBatch = KnowledgeGraphDetail.RENDER_BATCH_SIZE * 5;
-            for (let i = 0; i < sub.edges.length; i += edgeBatch) {
-                await this.appendIncrementally([], sub.edges.slice(i, i + edgeBatch),
-                    { skipLayout: true, hideLabels });
-                this.showLoading(`正在渲染关系 ${Math.min(i + edgeBatch, sub.edges.length)}/${sub.edges.length} ...`);
-            }
-
-            this.loadedNodeCount = sub.nodes.length;
-            this.hasMore = sub.nodes.length < (data.nodes || []).length;
-            this.updateStats();
-            this.graph.layout();
-            setTimeout(() => {
-                try {
-                    if (this.graph) {
-                        this.graph.fitView(30);
-                        this._fitZoom = this.graph.getZoom();
-                        // 唯一一次冻结「子图初始大小」：首张有数据、已 fitView 的子图。
-                        // 后续所有 fitView / zoomTo / 返回子图 / 重建种子子图都不再改写它。
-                        this.captureInitialSubgraphPx();
-                    }
-                } catch (e) { /* 忽略 */ }
-            }, 100);
-            this.hideLoading();
+            // 单画布：全图流首批 150 点到齐即取中心视野 ~150 点立刻渲染（不等节点表跑完）；
+            // 之后增量灌入剩余节点/边，用户缩小相机在这张固定全图上逐步看全貌
+            this._renderInitialOverview();
         } catch (error) {
             console.error('加载知识图谱失败:', error);
             this.hideLoading();
@@ -2111,6 +2579,21 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     destroyGraph() {
+        // 先递增世代号使旧流的所有回调失效，再 abort，避免旧流 finally 误放行新请求
+        this._fullStreamSeq = (this._fullStreamSeq || 0) + 1;
+        this._fullStreamFirstBatchResolve = null;
+        if (this._fullStreamAbort) { try { this._fullStreamAbort.abort(); } catch (e) { /* ignore */ } this._fullStreamAbort = null; }
+        this._fullStreamState = null;
+        this._pendingItems = 0;
+        this._overviewSub = null;
+        this._overviewOpts = null;
+        this._appendedNodeKeys = null;
+        this._appendedEdgeKeys = null;
+        this._lazyNodeCursor = 0;
+        this._lazyEdgeCursor = 0;
+        this._lastAppendAt = 0;
+        this._capToastShown = false;
+        this._fullStreamCapped = false;
         if (this.graph && !this.graph.get('destroyed')) {
             try {
                 this.graph.clear();
@@ -2589,6 +3072,18 @@ class KnowledgeGraphDetail extends HTMLElement {
                     selectedNodes.push(otherNode);
                     queue.push(other);
                     brought++;
+                }
+            }
+        }
+        // 补齐：边尚未流式到达或图不连通时，BFS 会停在锚点数（如 32）；
+        // 直接补足剩余节点到 cap，保证首屏档位就是准确的 150 个节点
+        if (selectedNodes.length < cap) {
+            for (const n of allNodes) {
+                const id = String(n.id);
+                if (!selected.has(id)) {
+                    selected.add(id);
+                    selectedNodes.push(n);
+                    if (selectedNodes.length >= cap) break;
                 }
             }
         }

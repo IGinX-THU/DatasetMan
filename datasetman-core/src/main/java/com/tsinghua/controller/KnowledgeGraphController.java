@@ -172,8 +172,39 @@ public class KnowledgeGraphController {
     @RequirePermission(Permission.READ)
     @OperationLog(value = "IGinX SQL 图查询", type = OperationLog.OperationType.QUERY, recordResult = false)
     public Result<Map<String, Object>> queryGraph(@Validated @RequestBody GraphQueryRequest request) {
-        int limit = request.getLimit() != null ? request.getLimit() : 20000;
-        return Result.success(graphQueryService.query(request.getName(), request.getSql(), limit));
+        return Result.success(graphQueryService.query(request.getName(), request.getSql()));
+    }
+
+    @ApiOperation("IGinX SQL 图查询-流式（NDJSON 逐行推送，对齐 Neo4j Bolt 流式体验，结果规模只由 SQL 决定）")
+    @PostMapping("/query-graph-stream")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "IGinX SQL 图查询-流式", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public void queryGraphStream(@Validated @RequestBody GraphQueryRequest request, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        response.setContentType("application/x-ndjson;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        javax.servlet.http.HttpServletResponse resp = response;
+        // 立即提交响应头（SSE 式体验）：否则第一个字节要等 IGinX 扫描完成，DevTools 一直 pending
+        resp.getWriter().write("\n");
+        resp.getWriter().flush();
+        resp.flushBuffer();
+        graphQueryService.queryStream(request.getName(), request.getSql(), resp.getWriter());
+    }
+
+    @ApiOperation("全图流式（NDJSON：节点表全量+边表全量，替代旧 /sample 分层抽样，无上限不抽样）")
+    @PostMapping("/query-graph-full-stream")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "全图流式查询", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public void queryGraphFullStream(@Validated @RequestBody GraphQueryRequest request, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        response.setContentType("application/x-ndjson;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        javax.servlet.http.HttpServletResponse resp = response;
+        // 立即提交响应头（SSE 式体验）：否则第一个字节要等 IGinX 扫描完成，DevTools 一直 pending
+        resp.getWriter().write("\n");
+        resp.getWriter().flush();
+        resp.flushBuffer();
+        graphQueryService.streamFullGraph(request.getName(), resp.getWriter());
     }
 
     @ApiOperation("IGinX 多表 SQL 查询（支持 JOIN/CTE/UNION，用于验证文档 Cypher 的等价 SQL）")
@@ -181,8 +212,7 @@ public class KnowledgeGraphController {
     @RequirePermission(Permission.READ)
     @OperationLog(value = "IGinX 多表 SQL 查询", type = OperationLog.OperationType.QUERY, recordResult = false)
     public Result<Map<String, Object>> queryMulti(@Validated @RequestBody GraphQueryRequest request) {
-        int limit = request.getLimit() != null ? request.getLimit() : 1000;
-        return Result.success(graphQueryService.queryMulti(request.getName(), request.getSql(), limit));
+        return Result.success(graphQueryService.queryMulti(request.getName(), request.getSql()));
     }
 
     @ApiOperation("Cypher 子集查询（定长 MATCH 链翻译为 IGinX SQL，变长路径走二级索引 BFS）")
@@ -190,8 +220,7 @@ public class KnowledgeGraphController {
     @RequirePermission(Permission.READ)
     @OperationLog(value = "Cypher 子集查询", type = OperationLog.OperationType.QUERY, recordResult = false)
     public Result<Map<String, Object>> cypherQuery(@Validated @RequestBody GraphQueryRequest request) {
-        int limit = request.getLimit() != null ? request.getLimit() : 20000;
-        return Result.success(cypherQueryService.query(request.getName(), request.getSql(), limit));
+        return Result.success(cypherQueryService.query(request.getName(), request.getSql()));
     }
 
     @ApiOperation("查询图谱二级索引与结果缓存状态")

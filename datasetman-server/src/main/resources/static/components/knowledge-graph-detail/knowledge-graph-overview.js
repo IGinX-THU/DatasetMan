@@ -1,9 +1,9 @@
 /**
  * 知识图谱「全图概览」渲染器 —— Sigma.js 2.4.0 (WebGL) + graphology 0.25.4
  *
- * 与力导子图（G6 / Canvas / force layout）彻底分工：
- *   - 力导子图：G6，最多几百个节点，单击展开一跳邻居，力导布局重排；
- *   - 全图概览：本模块，一次性渲染全部节点 + 全部边（目标 ≥50,000 节点 / ≥200,000 边）。
+ * 单画布统一视图：不再区分「力导子图」与「全图概览」，所有节点在全图中拥有固定坐标，
+ * 首屏只渲染一个局部 ~150 点视野，后台流式增量把全图节点/边追加进同一张图；
+ * 用户滚轮缩小（camera.ratio 增大）逐步拉远看到全貌，绝不重排、绝不重置相机。
  *
  * 流畅性设计（针对 5万节点 / 20万边）：
  *   1. 数据只灌一次：graphology 建图 → Sigma 一次性把节点/边打包成 WebGL 缓冲；
@@ -66,6 +66,8 @@ class KnowledgeGraphOverview {
         this._hiddenEdgeCache = new Map();  // 按颜色复用 hidden 版属性对象，避免 refresh 时产生海量临时对象
         this._sizedEdgeCache = new Map();   // 按「颜色|线宽」复用变宽版属性对象
         this._camRatio = 1;                 // 当前相机 ratio（camera updated 事件同步）
+        this._viewBBox = null;              // 固定全图布局：当前视口在图坐标中的包围盒（裁剪跨屏长边）
+        this._fixedLayout = false;
         this._destroyed = false;            // destroy() 置位：让 render 中的异步循环及时中断
         this._lastSizeRatio = 1;            // 上次做边宽补偿时的 ratio（漂移检测）
         this._lodHiddenNodes = new Set();   // 节点 LOD：当前档位下被隐藏的低度数节点
@@ -123,7 +125,6 @@ class KnowledgeGraphOverview {
     }
     /** 相机更新后到应用 LOD 的静默期（用户停止缩放/拖动多久后才重算） */
     static get LOD_SETTLE_MS() { return 260; }
-
     /**
      * 节点 LOD：各档位（远景→细看）保留的「度数排名前 K%」节点。
      * 5 万节点全画出来（视口约 1200×700）平均点距只有 ~4px，糊成一团实心球——
@@ -132,6 +133,13 @@ class KnowledgeGraphOverview {
      * 关联边在 edgeReducer 里随端点隐藏一并消失，远景自然只剩稀疏骨架。
      */
     static get NODE_LOD_KEEP() { return [0.05, 0.12, 0.3, 0.6, 1]; }
+
+    /** 节点骨架 LOD 只对超大子集生效：缩放扩容档位（150→600→…）本身就是 LOD，
+     *  小档位下再做 5% 骨架抽样会把节点藏光（远景只剩几个点，表现为“没图”） */
+    static get NODE_LOD_MIN_NODES() { return 10000; }
+
+    /** 边点亮百分比只对大边量生效：小子集（前几档扩容）边就几百上千条，全量点亮 */
+    static get EDGE_PERCENT_MIN() { return 5000; }
 
     /**
      * 能力检测：WebGL 可用，并且支持 32 位索引。
@@ -149,6 +157,19 @@ class KnowledgeGraphOverview {
     static nodeSizeOf(deg, nodeCount) {
         const sizeScale = Math.min(1, Math.sqrt(3500 / Math.max(1, nodeCount)));
         return Math.max(0.9, Math.min(14, (3.4 + 2.4 * Math.log10(1 + deg)) * sizeScale));
+    }
+
+    /**
+     * 固定全图坐标的节点半径（图坐标单位）：Sigma 屏幕直径 = 2*size/√ratio。
+     * 全图 ratio=1 时 5 万节点平均点距约 4px，普通点须 ~1.4px 才不糊成实心色块；
+     * 拉近到 ratio≈0.055 时同一点自然放大到 ~6px，符合「拉远看全貌」的几何缩放。
+     */
+    static fixedNodeSizeOf(deg, initRatio) {
+        // 初始视野屏幕直径 ≈ 22px（与 G6 力导子图 defaultNode.size 一致），
+        // 半径固定在图坐标中，随相机 ratio 增大按 1/√ratio 自然逐渐变小
+        const r0 = Math.max(0.0005, Math.min(1, initRatio || 1));
+        const base = 11 * Math.sqrt(r0);
+        return base * (1 + 0.25 * Math.log10(1 + (deg || 0)));
     }
     static get MIN_CAMERA_RATIO() { return 0.0005; }  // 与 renderer 设置一致
     static get MAX_CAMERA_RATIO() { return 4; }
@@ -243,6 +264,30 @@ class KnowledgeGraphOverview {
     /** 全图默认视图（ratio=1）下的节点直径 */
     defaultNodeSizePx() { return this.nodeSizePx(1); }
 
+    /** 渐进式重渲染用：读取当前相机 ratio（图重建后恢复缩放视角） */
+    getCameraRatio() {
+        return this.renderer ? this.renderer.getCamera().getState().ratio : null;
+    }
+
+    /** 渐进式重渲染用：恢复相机 ratio（不改变居中，节点坐标每次全量重算） */
+    setCameraRatio(ratio) {
+        if (!this.renderer || !ratio) return;
+        const st = this.renderer.getCamera().getState();
+        this.renderer.getCamera().setState({ x: st.x, y: st.y, ratio });
+    }
+
+    /** 回到全图默认视图（ratio=1 居中）；固定全图布局只在「适配画布」时调用 */
+    resetCamera() {
+        if (!this.renderer) return;
+        const cam = this.renderer.getCamera();
+        cam.setState({ x: 0.5, y: 0.5, ratio: 1 });
+        this._camRatio = 1;
+        this._userZoomIn = false;
+        clearTimeout(this._drillTimer);
+        this._drillArmed = true;
+        this._updateViewBBox();
+    }
+
     /**
      * 切换瞬间把相机设成节点直径等于「本图初始大小」（ratio≈1 的默认视图）并居中。
      * 宿主给的 px 取自冻结的初始大小，不再继承源图放大/缩小后的相机，
@@ -287,9 +332,9 @@ class KnowledgeGraphOverview {
     async _refineWithForceAtlas2(graph, nodeCount, R, onProgress) {
         const FA2 = window.ForceAtlas2;
         if (!FA2 || typeof FA2.assign !== 'function') return;
-        // 迭代数按规模自适应（Node 实测 20k:100 轮 ≈7s、50k:60 轮 ≈13s）：
-        // 60 轮在 5 万节点下占用率已从实心球 ~0.78 降到 ~0.60（簇间空隙可见）
-        const ITER = nodeCount > 30000 ? 60 : nodeCount > 8000 ? 100 : 250;
+        // 迭代数按规模自适应：渐进扩容档位（≤2k）只做 40 轮快速精化，
+        // 避免每次缩放重建阻塞数秒；5 万节点全图仍用 60 轮保证簇间空隙
+        const ITER = nodeCount > 30000 ? 60 : nodeCount > 8000 ? 100 : nodeCount > 2000 ? 80 : 40;
         const CHUNK = KnowledgeGraphOverview.FA2_CHUNK;
         const settings = {
             barnesHutOptimize: nodeCount > 1500,   // 大图用 Barnes-Hut：斥力 O(N²) → O(N log N)
@@ -337,7 +382,11 @@ class KnowledgeGraphOverview {
         this._fa2Debug.final = measureMaxR();
     }
 
-    async render(nodes, edges, onProgress) {
+    async render(nodes, edges, onProgress, opts = {}) {
+        const fixed = !!opts.fixedLayout;   // 固定全局布局：节点坐标由宿主按全图一次性给定，永不重排
+        this._fixedLayout = fixed;
+        const R = fixed ? opts.radius : (12 * Math.sqrt(nodes.length / Math.PI));
+        const sizeTotal = fixed && opts.totalNodes ? opts.totalNodes : nodes.length;
         const started = (typeof performance !== 'undefined' ? performance.now() : Date.now());
         this.destroy();
         // destroy() 在这里只作状态重置：随后整个 render 在飞，取消标志必须复位
@@ -371,23 +420,13 @@ class KnowledgeGraphOverview {
             (adj[ti] || (adj[ti] = [])).push(si);
         }
 
-        this.report(onProgress, `正在计算 ${nodeCount.toLocaleString('zh-CN')} 个节点的布局...`);
-        await this.yieldFrame();
-
-        // ③ O(N+E) 伪力导布局：随机播种 → 邻域平均松弛 → 半径分位数归一。
-        //    此前「BFS 序列 + 螺旋铺盘」的问题：BFS 层与节点类别强相关，同类别节点
-        //    占据同一段序列 ⇒ 铺成圆盘后表现为同色同心圆环。改为三步：
-        //    a. 随机播种（节点 ID 哈希 → 均匀圆盘分布，确定性可复现）——颜色天然随机混布；
-        //    b. 邻域平均松弛（相连节点相互靠拢）——边短、成簇、hub 聚中心，观感接近力导；
-        //    c. 半径分位数归一（按半径排名映射到 R·√q）——圆盘密度均匀、外轮廓圆形。
         const spacing = 12;                                  // 目标平均点距（坐标单位）
-        const R = spacing * Math.sqrt(nodeCount / Math.PI);  // 圆盘半径：N·d² 面积
         const colorOf = this.hooks.colorOf || (() => '#5B8FF9');
         // Sigma 的 node.size 是「相机 ratio=1 时的像素半径」（最终直径 = 2*size/√ratio）。
         // 5 万节点铺在 1200×700 视口里，平均点距只有约 4px，大节点会连成色块；
         // 因此按节点总数自动收缩半径，hub 仍比普通点大，但不再糊成一片。
         // 公式抽到 nodeSizeOf：宿主在概览构建之前也能算出「切换后图的节点大小」。
-        const largeGraph = nodeCount > 10000;
+        const largeGraph = sizeTotal > 10000;
         const sizeSamples = [];   // 抽样统计代表节点尺寸，作为语义缩放的尺寸基准
 
         // FNV-1a 哈希 → [0,1)：同一条数据每次布局结果完全一致
@@ -397,55 +436,64 @@ class KnowledgeGraphOverview {
                 h ^= s.charCodeAt(k);
                 h = Math.imul(h, 16777619) >>> 0;
             }
-            return h / 4294967296;
+            h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) >>> 0;
+            h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) >>> 0;
+            h ^= h >>> 16;
+            return (h >>> 0) / 4294967296;
         };
         let px = new Float64Array(nodeCount);
         let py = new Float64Array(nodeCount);
-        for (let i = 0; i < nodeCount; i++) {
-            const idStr = String(nodes[i].id);
-            const rr = R * Math.sqrt(hash01(idStr, 1));            // √ 均匀 → 圆盘面积均匀
-            const th = 2 * Math.PI * hash01(idStr, 0x9E3779B1);
-            px[i] = rr * Math.cos(th);
-            py[i] = rr * Math.sin(th);
-        }
-
-        // b. 邻域平均松弛：pos ← ½·自身 + ½·邻居均值，三轮 Jacobi。
-        //    纯随机摆放会让所有边变成横穿全盘的长线；松弛让相连节点相互靠拢，
-        //    树状/稀疏部分围绕其 hub 聚成簇，高度数 hub 因平均大量邻居而趋近中心。
-        this.report(onProgress, '正在松弛布局（相连节点相互靠拢）...');
-        await this.yieldFrame();
-        const RELAX_ITERS = 3;
-        for (let iter = 0; iter < RELAX_ITERS; iter++) {
-            const nx = new Float64Array(nodeCount);
-            const ny = new Float64Array(nodeCount);
+        if (!fixed) {
+            this.report(onProgress, `正在计算 ${nodeCount.toLocaleString('zh-CN')} 个节点的布局...`);
+            await this.yieldFrame();
+            // a. 随机播种（节点 ID 哈希 → 均匀圆盘分布，确定性可复现）——颜色天然随机混布
             for (let i = 0; i < nodeCount; i++) {
-                const nb = adj[i];
-                if (!nb || !nb.length) { nx[i] = px[i]; ny[i] = py[i]; continue; }
-                let sx = 0, sy = 0;
-                for (let j = 0; j < nb.length; j++) { sx += px[nb[j]]; sy += py[nb[j]]; }
-                nx[i] = 0.5 * px[i] + 0.5 * sx / nb.length;
-                ny[i] = 0.5 * py[i] + 0.5 * sy / nb.length;
+                const idStr = String(nodes[i].id);
+                const rr = R * Math.sqrt(hash01(idStr, 1));
+                const th = 2 * Math.PI * hash01(idStr, 0x9E3779B1);
+                px[i] = rr * Math.cos(th);
+                py[i] = rr * Math.sin(th);
             }
-            px = nx; py = ny;
-            if ((iter + 1) % 2 === 0) {
-                this.report(onProgress, `正在松弛布局（第 ${iter + 1}/${RELAX_ITERS} 轮）...`);
-                await this.yieldFrame();
+            // b. 邻域平均松弛：pos ← ½·自身 + ½·邻居均值，三轮 Jacobi。
+            this.report(onProgress, '正在松弛布局（相连节点相互靠拢）...');
+            await this.yieldFrame();
+            const RELAX_ITERS = 3;
+            for (let iter = 0; iter < RELAX_ITERS; iter++) {
+                const nx = new Float64Array(nodeCount);
+                const ny = new Float64Array(nodeCount);
+                for (let i = 0; i < nodeCount; i++) {
+                    const nb = adj[i];
+                    if (!nb || !nb.length) { nx[i] = px[i]; ny[i] = py[i]; continue; }
+                    let sx = 0, sy = 0;
+                    for (let j = 0; j < nb.length; j++) { sx += px[nb[j]]; sy += py[nb[j]]; }
+                    nx[i] = 0.5 * px[i] + 0.5 * sx / nb.length;
+                    ny[i] = 0.5 * py[i] + 0.5 * sy / nb.length;
+                }
+                px = nx; py = ny;
+                if ((iter + 1) % 2 === 0) {
+                    this.report(onProgress, `正在松弛布局（第 ${iter + 1}/${RELAX_ITERS} 轮）...`);
+                    await this.yieldFrame();
+                }
             }
-        }
-
-        // c. 半径分位数归一：松弛会使密集子图收缩到中心、稀疏部分留在外围。
-        //    按松弛后的半径「排名」映射到均匀圆盘目标半径 R·√q（保持径向次序与角度，
-        //    邻近节点映射后仍邻近），既还原均匀密度，又保证外轮廓是完整圆形。
-        this.report(onProgress, '正在归一化圆盘密度...');
-        await this.yieldFrame();
-        const byRadius = Array.from({ length: nodeCount }, (_, i) => i)
-            .sort((a, b) => (px[a] * px[a] + py[a] * py[a]) - (px[b] * px[b] + py[b] * py[b]));
-        for (let k = 0; k < nodeCount; k++) {
-            const i = byRadius[k];
-            const target = R * Math.sqrt((k + 0.5) / nodeCount);
-            const cur = Math.sqrt(px[i] * px[i] + py[i] * py[i]);
-            const s = cur > 1e-9 ? target / cur : 0;
-            px[i] *= s; py[i] *= s;
+            // c. 半径分位数归一：还原均匀密度、外轮廓圆形
+            this.report(onProgress, '正在归一化圆盘密度...');
+            await this.yieldFrame();
+            const byRadius = Array.from({ length: nodeCount }, (_, i) => i)
+                .sort((a, b) => (px[a] * px[a] + py[a] * py[a]) - (px[b] * px[b] + py[b] * py[b]));
+            for (let k = 0; k < nodeCount; k++) {
+                const i = byRadius[k];
+                const target = R * Math.sqrt((k + 0.5) / nodeCount);
+                const cur = Math.sqrt(px[i] * px[i] + py[i] * py[i]);
+                const s = cur > 1e-9 ? target / cur : 0;
+                px[i] *= s; py[i] *= s;
+            }
+        } else {
+            // 固定全局坐标：每个节点按其 ID 哈希落在一张「完整全图」的固定圆盘上，
+            // 初始只渲染视野内的一小块；缩放只动相机，绝不重排、绝不重置相机
+            for (let i = 0; i < nodeCount; i++) {
+                px[i] = Number(nodes[i].x) || 0;
+                py[i] = Number(nodes[i].y) || 0;
+            }
         }
 
         for (let i = 0; i < nodeCount; i++) {
@@ -454,14 +502,18 @@ class KnowledgeGraphOverview {
             // 确定性微扰（±0.55d）：避免分位数归一后坐标重合/网格化
             const j1 = (((Math.imul(i + 1, 2654435761) >>> 0) % 1000) / 1000 - 0.5) * spacing * 1.1;
             const j2 = (((Math.imul(i + 7, 2246822519) >>> 0) % 1000) / 1000 - 0.5) * spacing * 1.1;
-            const gx = px[i] + j1;
-            const gy = py[i] + j2;
+            const gx = px[i] + (fixed ? 0 : j1);
+            const gy = py[i] + (fixed ? 0 : j2);
             const deg = degree.get(id) || 0;
             const rawLabel = String(n.label == null ? id : n.label);
             const labelType = String(n.labelType || '未分类');
             this.nodeTypeCounts.set(labelType, (this.nodeTypeCounts.get(labelType) || 0) + 1);
 
-            const nodeSize = KnowledgeGraphOverview.nodeSizeOf(deg, nodeCount);
+            // 固定全局布局：半径不随相机补偿，纯靠 Sigma 的 1/√ratio 几何缩放，
+            // 近景自然放大、拉到全图自然收缩（否则远景出现 20px 大圆点）
+            const nodeSize = fixed
+                ? KnowledgeGraphOverview.fixedNodeSizeOf(deg, opts.viewRatio)
+                : KnowledgeGraphOverview.nodeSizeOf(deg, sizeTotal);
             if (sizeSamples.length < 4096 && (i % 8 === 0)) sizeSamples.push(nodeSize);
             if (!graph.hasNode(id)) {
                 graph.addNode(id, {
@@ -542,10 +594,17 @@ class KnowledgeGraphOverview {
             }
         }
 
-        // ⑤ ForceAtlas2 力导向精化：圆盘初始布局只有均匀密度，看不出社区结构；
-        //    FA2 用 Barnes-Hut 近似把相连簇拉开、簇间留出空隙（主流大图的力导向观感）。
-        //    分块执行保证进度条持续刷新、界面不假死；库缺失时静默跳过。
-        await this._refineWithForceAtlas2(graph, nodeCount, R, onProgress);
+        // ⑤ ForceAtlas2 力导向精化（固定全局布局跳过：坐标必须终身稳定，绝不重排）
+        if (!fixed) await this._refineWithForceAtlas2(graph, nodeCount, R, onProgress);
+
+        // 固定全局布局：加 4 个不可见锚点锁死图包围盒（±R），
+        // Sigma 的自动归一化才不会随节点增量追加而漂移，已有节点位置永远不动
+        if (fixed) {
+            const corners = [[-R, -R], [-R, R], [R, -R], [R, R]];
+            corners.forEach(([ax, ay], k) => {
+                graph.addNode('\u0000anchor_' + k, { x: ax, y: ay, size: 0, hidden: true, label: '' });
+            });
+        }
 
         this.report(onProgress, '正在一次性上传 WebGL 缓冲...');
         await this.yieldFrame();
@@ -570,7 +629,7 @@ class KnowledgeGraphOverview {
             labelSize: 10,
             labelWeight: 'normal',
             labelColor: { color: '#4b5563' },
-            labelRenderedSizeThreshold: largeGraph ? 5 : 8,
+            labelRenderedSizeThreshold: fixed ? 8 : (largeGraph ? 5 : 8),
             labelDensity: 1,
             labelGridCellSize: 120,
             stagePadding: 30,
@@ -588,11 +647,29 @@ class KnowledgeGraphOverview {
         this._lastAppliedLod = 1;
         this.createOverlay();
         this.bindEvents();
+        if (fixed && opts.viewRatio) {
+            const r = Math.min(4, Math.max(0.0005, opts.viewRatio));
+            this.renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: r });
+            if (opts.viewCenter && this.renderer.normalizationFunction) {
+                // camera.x/y 就是归一化图坐标；直接换算，避免刚 setState 后矩阵尚未刷新导致 graphToViewport 取到旧矩阵
+                const norm = this.renderer.normalizationFunction(opts.viewCenter);
+                this.renderer.getCamera().setState({ x: norm.x, y: norm.y, ratio: r });
+            }
+            this._camRatio = this.renderer.getCamera().getState().ratio;
+        }
+        this._viewBBox = null;
         this._applyEdgeFilter();
         this._applyLod(true);
+        this._updateViewBBox();
         // 记住数据源引用：「返回子图 → 再次全图概览」可直接复用已上传的 GPU 缓冲
         this._sourceNodes = nodes;
         this._sourceEdges = edges;
+        this._sizeTotal = sizeTotal;
+        this._fixedNodeSizeInitRatio = opts.viewRatio || 1;
+        this._edgeSeq = edgeCount;
+        this._colorOf = colorOf;
+        this._radius = R;
+        this._initViewRatio = opts.viewRatio || 1;
 
         const elapsedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
         console.info(`[全图概览] Sigma/WebGL 就绪：${graph.order} 节点 / ${graph.size} 边` +
@@ -853,6 +930,10 @@ class KnowledgeGraphOverview {
         if (this.edgeMode === 'manual') {
             return KnowledgeGraphOverview.EDGE_LEVELS[this.edgeLevel].percent;
         }
+        // 固定全局布局近景全量点亮，拉到全图才按 LOD 降密度，避免十万条边糊成一层底色
+        if (this.edgeMode === 'auto' && (this._edgeCount || 0) < KnowledgeGraphOverview.EDGE_PERCENT_MIN) {
+            return 100;
+        }
         return KnowledgeGraphOverview.LOD_LEVELS[Math.max(0, Math.min(
             KnowledgeGraphOverview.LOD_LEVELS.length - 1, this._lodLevel))].percent;
     }
@@ -888,10 +969,47 @@ class KnowledgeGraphOverview {
         clearTimeout(this._lodTimer);
         // 拖动/缩放过程中绝不 refresh；停止 260ms 后若跨档或线宽漂移则做一次重算
         this._lodTimer = setTimeout(() => this._applyLod(false), KnowledgeGraphOverview.LOD_SETTLE_MS);
+        // 缩放驱动的视口懒加载：停更后回调宿主，把新进入视野的节点/边增量灌入
+        if (this.hooks.onCameraSettled) {
+            clearTimeout(this._settleTimer);
+            this._settleTimer = setTimeout(() => {
+                if (this._destroyed) return;
+                try { this.hooks.onCameraSettled(); } catch (e) { console.error('[知识图谱] 缩放懒加载失败:', e); }
+            }, KnowledgeGraphOverview.LOD_SETTLE_MS);
+        }
         // 缩放停更后按「节点屏幕尺寸」判定是否该进子图（阈值由宿主统一给出）
         clearTimeout(this._drillTimer);
         this._drillTimer = setTimeout(() => this._maybeDrill(),
             KnowledgeGraphOverview.DRILL_SETTLE_MS);
+    }
+
+    /**
+     * 固定全图布局：把当前视口换算成图坐标包围盒（外扩 25% 缓冲），
+     * 供 _reduceEdge 裁掉「两端都在视口外、只是长线穿过屏幕」的跨屏边雾。
+     * 仅在相机停更后计算一次，缩放过程中不触发 O(N+E) 重算。
+     */
+    _updateViewBBox() {
+        if (!this._fixedLayout || !this.renderer || !this.renderer.viewportToGraph) return false;
+        const { width, height } = this.renderer.getDimensions();
+        if (!width || !height) return false;
+        const p0 = this.renderer.viewportToGraph({ x: 0, y: 0 });
+        const p1 = this.renderer.viewportToGraph({ x: width, y: height });
+        const padX = Math.abs(p1.x - p0.x) * 0.25;
+        const padY = Math.abs(p1.y - p0.y) * 0.25;
+        const bbox = {
+            minX: Math.min(p0.x, p1.x) - padX,
+            maxX: Math.max(p0.x, p1.x) + padX,
+            minY: Math.min(p0.y, p1.y) - padY,
+            maxY: Math.max(p0.y, p1.y) + padY
+        };
+        const prev = this._viewBBox;
+        const w = bbox.maxX - bbox.minX, h = bbox.maxY - bbox.minY;
+        const changed = !prev
+            || Math.abs(bbox.minX - prev.minX) > w * 0.05
+            || Math.abs(bbox.minY - prev.minY) > h * 0.05
+            || Math.abs(w - (prev.maxX - prev.minX)) > w * 0.05;
+        this._viewBBox = bbox;
+        return changed;
     }
 
     /**
@@ -969,12 +1087,20 @@ class KnowledgeGraphOverview {
         if (!this._degreeThresholds) return false;
         if (!force && idx === this._nodeLodLevel) return false;
         this._nodeLodLevel = idx;
-        const threshold = this._degreeThresholds[idx];
         const hidden = new Set();
-        if (threshold > 0) {
-            this.nodeIndex.forEach((meta, id) => {
-                if ((meta.degree || 0) < threshold) hidden.add(id);
-            });
+        // 固定全局布局不做骨架 LOD：视野内节点由相机自然裁剪，远景必须看到全部节点才叫全貌
+        if (this._fixedLayout) {
+            this._lodHiddenNodes = new Set();
+            return false;
+        }
+        // 节点骨架 LOD 只在超大子集启用（见 NODE_LOD_MIN_NODES 注释）
+        if (this.graph && this.graph.order > KnowledgeGraphOverview.NODE_LOD_MIN_NODES) {
+            const threshold = this._degreeThresholds[idx];
+            if (threshold > 0) {
+                this.nodeIndex.forEach((meta, id) => {
+                    if ((meta.degree || 0) < threshold) hidden.add(id);
+                });
+            }
         }
         this._lodHiddenNodes = hidden;
         return true;
@@ -992,30 +1118,32 @@ class KnowledgeGraphOverview {
         const nodeLodChanged = this._applyNodeLod(idx, force === true);
         // 缩放后补偿边宽（恒定屏幕线宽）：线宽漂移超 18% 就重算一次
         const sizeDrifted = this._sizeDrifted();
+        // 固定全图布局：视口平移/缩放后需重算可见边裁剪盒
+        const bboxChanged = force === true ? false : this._updateViewBBox();
         if (this.edgeMode !== 'auto') {
             if (!force) {
-                if (nodeLodChanged || sizeDrifted) this.renderer.refresh();
+                if (nodeLodChanged || sizeDrifted || bboxChanged) this.renderer.refresh();
                 this._lastSizeRatio = this._camRatio || 1;
             }
             return;
         }
         this._lodLevel = idx;
-        if (this.edgeMode !== 'auto') return;
 
-        // 标签阈值随缩放联动：越放大显示越多标签。setSetting 内部会自行 refresh，
-        // 因此只在阈值没变且跨档时才手动 refresh 一次，避免连续两次全量重算。
+        // 标签阈值随缩放联动：越放大显示越多标签。固定全图布局关闭常驻标签避免重叠（悬浮仍可见）
         let thresholdChanged = false;
-        try {
-            const want = levels[idx].labelThreshold;
-            if (this.renderer.getSetting('labelRenderedSizeThreshold') !== want) {
-                this.renderer.setSetting('labelRenderedSizeThreshold', want);
-                thresholdChanged = true;
-            }
-        } catch (e) { /* 设置项不可用时忽略，只影响标签密度 */ }
+        if (!this._fixedLayout) {
+            try {
+                const want = levels[idx].labelThreshold;
+                if (this.renderer.getSetting('labelRenderedSizeThreshold') !== want) {
+                    this.renderer.setSetting('labelRenderedSizeThreshold', want);
+                    thresholdChanged = true;
+                }
+            } catch (e) { /* 设置项不可用时忽略，只影响标签密度 */ }
+        }
         const crossed = this._lastAppliedLod !== idx;
         this._lastAppliedLod = idx;
         this._lastSizeRatio = this._camRatio || 1;
-        if (!thresholdChanged && (crossed || sizeDrifted || nodeLodChanged)) {
+        if (!thresholdChanged && (crossed || sizeDrifted || nodeLodChanged || bboxChanged)) {
             this.renderer.refresh();
         }
         if (crossed && this.hooks.onLodChange) {
@@ -1093,9 +1221,11 @@ class KnowledgeGraphOverview {
      *   ③ 按 currentEdgePercent（LOD 或手动档）做稳定哈希抽样，同一档位点亮的总是同一批边。
      */
     _reduceEdge(edge, data) {
+        const ends = this.graph.extremities(edge);
+        // 固定全图布局的边已经由宿主按「两端点均已渲染」筛选，这里不再做视口裁剪：
+        // 放大时视口变小，若要求两端都在视口内会让边全部消失；GPU 本身会裁剪屏幕外线段。
         // 聚光灯激活：两端点均在聚光灯内的边才显示
         if (this._spotlight && this._spotlight.size) {
-            const ends = this.graph.extremities(edge);
             if (!this._spotlight.has(ends[0]) || !this._spotlight.has(ends[1])) {
                 let dim = this._dimEdgeCache;
                 if (!dim) {
@@ -1110,7 +1240,6 @@ class KnowledgeGraphOverview {
             if (this._edgeTypeFilter.has(this._edgeTypeByIndex[idx])) return this._hiddenEdgeOf(data);
         }
         if (this._nodeTypeFilter.size || (this._lodHiddenNodes && this._lodHiddenNodes.size)) {
-            const ends = this.graph.extremities(edge);
             // 节点 LOD：任一端点是本档位被隐藏的低度数节点 → 边一并隐藏
             if (this._lodHiddenNodes && this._lodHiddenNodes.size &&
                 (this._lodHiddenNodes.has(ends[0]) || this._lodHiddenNodes.has(ends[1]))) {
@@ -1179,6 +1308,67 @@ class KnowledgeGraphOverview {
         return !!(this.renderer && this._sourceNodes === nodes && this._sourceEdges === edges);
     }
 
+    /**
+     * 固定全局布局下的增量追加：只把新到节点/边加进现有 Sigma 图，
+     * 绝不重建 WebGL 上下文、绝不重排坐标、绝不动相机。
+     * 用户缩放只改变视野，先前节点位置终身不变，模拟在一张完整全图上逐步拉远。
+     * @returns {{nodes:number, edges:number}} 本次新灌入数量
+     */
+    appendMore(nodes, edges) {
+        if (!this._fixedLayout || !this.renderer || !this.graph || this._destroyed) {
+            return { nodes: 0, edges: 0 };
+        }
+        const graph = this.graph;
+        const colorOf = this._colorOf || (() => '#5B8FF9');
+        const sizeTotal = this._sizeTotal || 1;
+        let addNodes = 0, addEdges = 0;
+
+        for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            const id = String(n.id);
+            if (graph.hasNode(id)) continue;
+            const deg = (this.nodeIndex.get(id) || {}).degree || 0;
+            const rawLabel = String(n.label == null ? id : n.label);
+            const labelType = String(n.labelType || '未分类');
+            graph.addNode(id, {
+                x: Number(n.x) || 0,
+                y: Number(n.y) || 0,
+                size: KnowledgeGraphOverview.fixedNodeSizeOf(deg, this._fixedNodeSizeInitRatio),
+                color: colorOf(labelType),
+                label: rawLabel.length > 16 ? rawLabel.slice(0, 15) + '…' : rawLabel,
+                zIndex: Math.min(100, deg)
+            });
+            this.nodeIndex.set(id, { rawLabel, labelType, properties: n.properties || {}, degree: deg });
+            this.nodeTypeCounts.set(labelType, (this.nodeTypeCounts.get(labelType) || 0) + 1);
+            addNodes++;
+        }
+
+        const palette = KnowledgeGraphOverview.EDGE_PALETTE;
+        const maxTypes = KnowledgeGraphOverview.MAX_EDGE_TYPES;
+        for (let i = 0; i < edges.length; i++) {
+            const e = edges[i];
+            const s = String(e.source), t = String(e.target);
+            if (!graph.hasNode(s) || !graph.hasNode(t)) continue;
+            const relType = String(e.label || e.type || e.labelType || '');
+            let color = this.edgeTypeColors.get(relType);
+            if (!color) {
+                color = this.edgeTypeColors.size < maxTypes
+                    ? palette[this.edgeTypeColors.size % palette.length]
+                    : KnowledgeGraphOverview.EDGE_COLOR;
+                this.edgeTypeColors.set(relType, color);
+            }
+            graph.addDirectedEdgeWithKey('e' + (this._edgeSeq++), s, t, {
+                type: 'line', size: KnowledgeGraphOverview.EDGE_SIZE, color
+            });
+            this._edgeTypeByIndex.push(relType);
+            this._edgeTypeCounts.set(relType, (this._edgeTypeCounts.get(relType) || 0) + 1);
+            addEdges++;
+        }
+        this._edgeCount = graph.size;
+        if (addNodes || addEdges) this.renderer.refresh();
+        return { nodes: addNodes, edges: addEdges };
+    }
+
     /** 尺寸变化时 Sigma 自己监听 window.resize；这里补一次轻量重绘（不重建缓冲） */
     resume() {
         if (!this.renderer) return;
@@ -1194,7 +1384,8 @@ class KnowledgeGraphOverview {
         clearTimeout(this._lodTimer);
         clearTimeout(this._refreshTimer);
         clearTimeout(this._drillTimer);
-        this._resizeTimer = this._lodTimer = this._refreshTimer = this._drillTimer = null;
+        clearTimeout(this._settleTimer);
+        this._resizeTimer = this._lodTimer = this._refreshTimer = this._drillTimer = this._settleTimer = null;
         this._lastClick = null;
         this._userZoomIn = false;
         if (this._wheelHandler && this.renderer) {
