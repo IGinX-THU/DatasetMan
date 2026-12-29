@@ -109,24 +109,37 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
 
                 .detail-layout {
+                    position: relative;
                     display: flex;
                     flex-direction: column;
                     width: 100%;
                     height: 100%;
                     background: #f5f7fa;
+                    /* 详情页整体滚动条：画布超出工作区可视高度时，滚动页面即可看全画布 */
+                    overflow-y: auto;
                 }
 
                 .detail-header {
-                    padding: 6px 20px;
+                    position: relative;
+                    padding: 3px 16px;
                     background: #fff;
                     border-bottom: 1px solid #e2e6ef;
                 }
 
-                /* 单行信息栏：名称/描述/路径/时间 + 右侧统计 */
-                .header-top {
+                /* SQL 查询独占一行，输入框拉满整行宽度 */
+                .sql-row {
                     display: flex;
                     align-items: center;
-                    gap: 12px;
+                    gap: 6px;
+                    padding: 3px 0 5px;
+                }
+
+                /* 单行信息+控制栏：名称/搜索/SQL/快捷查询/导出/统计 全在一行 */
+                .header-top {
+                    position: relative;
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
                     white-space: nowrap;
                     overflow: hidden;
                     min-width: 0;
@@ -159,7 +172,7 @@ class KnowledgeGraphDetail extends HTMLElement {
                 .header-stats {
                     margin-left: auto;
                     display: flex;
-                    gap: 14px;
+                    gap: 10px;
                     font-size: 12px;
                     color: #5f6b7a;
                     white-space: nowrap;
@@ -171,19 +184,8 @@ class KnowledgeGraphDetail extends HTMLElement {
                     font-weight: 600;
                 }
 
-                .toolbar {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    padding: 8px 20px;
-                    background: #fff;
-                    border-bottom: 1px solid #e8ecf3;
-                    flex-wrap: nowrap;
-                    overflow-x: auto;
-                }
-
                 .tool-btn {
-                    padding: 5px 12px;
+                    padding: 3px 10px;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
                     background: #fff;
@@ -214,22 +216,16 @@ class KnowledgeGraphDetail extends HTMLElement {
                     cursor: not-allowed;
                 }
 
-                /* IGinX SQL 查询面板（仿 Neo4j Browser：写查询 → 出图），常驻显示 */
-                .query-panel {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    padding: 8px 20px;
-                    background: #f8fafc;
-                    border-bottom: 1px solid #e8ecf3;
-                }
+                .tool-btn[hidden] { display: none; }
 
-                .query-panel textarea {
+                /* IGinX SQL 查询（仿 Neo4j Browser：写查询 → 出图）独占一行 */
+                .sql-row textarea {
                     flex: 1;
                     min-width: 0;
+                    box-sizing: border-box;
                     resize: none;
-                    height: 34px;
-                    padding: 7px 10px;
+                    height: 32px;
+                    padding: 6px 8px;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
                     font-family: Consolas, Monaco, 'Courier New', monospace;
@@ -238,7 +234,7 @@ class KnowledgeGraphDetail extends HTMLElement {
                     line-height: 18px;
                 }
 
-                .query-panel textarea:focus {
+                .sql-row textarea:focus {
                     outline: none;
                     border-color: #4c89ff;
                 }
@@ -252,31 +248,22 @@ class KnowledgeGraphDetail extends HTMLElement {
                 .query-result-meta.error { color: #e8684a; }
                 .query-result-meta.ok { color: #16a34a; }
 
-                /* 顶部图谱选择器：与右侧知识图谱边栏双向同步 */
-                .graph-picker {
-                    height: 26px; max-width: 210px; padding: 0 6px;
-                    border: 1px solid #d1d5db; border-radius: 4px;
-                    font-size: 12px; color: #1f2329; background: #fff;
-                    flex-shrink: 0; outline: none;
+                /* 快捷查询 chips：并入顶栏单行，横向滚动（占满时收缩） */
+                .query-quick-chips {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                    min-width: 0;
+                    flex: 0 1 auto;
+                    max-width: 220px;
+                    overflow-x: auto;
+                    scrollbar-width: none;
                 }
-                .graph-picker:focus { border-color: #4c89ff; }
-                .sidebar-toggle {
-                    height: 26px; padding: 0 8px; border: 1px solid #d1d5db;
-                    border-radius: 4px; background: #fff; font-size: 12px;
-                    cursor: pointer; color: #4b5563; flex-shrink: 0; white-space: nowrap;
-                }
-                .sidebar-toggle:hover { border-color: #4c89ff; color: #4c89ff; }
-                /* 查询面板快捷条：标签/关系类型一键生成SQL + 历史/收藏 */
-                .query-quick-bar {
-                    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-                    padding: 0 20px 7px; background: #f8fafc;
-                    border-bottom: 1px solid #e8ecf3;
-                }
-                .query-quick-label { font-size: 11px; color: #8a94a6; flex-shrink: 0; }
+                .query-quick-chips::-webkit-scrollbar { display: none; }
                 .query-chip {
                     border: 1px solid #d7e3f8; background: #f4f8ff; color: #2c62c7;
-                    border-radius: 4px; padding: 2px 7px; font-size: 11px;
-                    cursor: pointer; white-space: nowrap;
+                    border-radius: 4px; padding: 1px 6px; font-size: 11px;
+                    cursor: pointer; white-space: nowrap; flex-shrink: 0;
                 }
                 .query-chip:hover { border-color: #4c89ff; background: #eaf2ff; }
                 .query-chip.edge { border-color: #e2e8f0; background: #f8fafc; color: #475569; }
@@ -286,7 +273,7 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
                 .query-menu-btn:hover { text-decoration: underline; }
                 .query-menu-pop {
-                    position: absolute; right: 20px; top: 100%; z-index: 60;
+                    position: absolute; right: 16px; top: 100%; z-index: 60;
                     width: 420px; max-height: 260px; overflow: auto;
                     background: #fff; border: 1px solid #dfe5ee; border-radius: 5px;
                     box-shadow: 0 6px 20px rgba(0,0,0,.12); display: none;
@@ -305,16 +292,15 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
                 .query-menu-item:hover { background: #eef4ff; color: #2c62c7; }
                 .query-menu-empty { padding: 10px; font-size: 11px; color: #9aa4b2; }
-                .query-panel { position: relative; }
 
                 .query-mode-select {
-                    height: 34px;
+                    height: 28px;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
                     font-size: 12px;
                     color: #1f2329;
                     background: #fff;
-                    padding: 0 6px;
+                    padding: 0 4px;
                 }
 
                 .query-table-wrap {
@@ -356,28 +342,67 @@ class KnowledgeGraphDetail extends HTMLElement {
 
                 .tool-btn[hidden] { display: none; }
 
-                /* 层级标签是手动切换按钮：与 .tool-btn 同款边框/白底，一眼可辨可点 */
-                .mode-label {
-                    margin-left: auto;
-                    font-size: 12px;
-                    color: #4b5563;
-                    white-space: nowrap;
-                    padding: 5px 12px;
+                /* 单行图标按钮：搜索/边标签/导出等，替代文字按钮压缩横向空间 */
+                .icon-btn {
+                    flex-shrink: 0;
+                    width: 26px;
+                    height: 26px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 0;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
                     background: #fff;
-                    font-family: inherit;
-                    line-height: 1.3;
                     cursor: pointer;
+                    color: #4b5563;
                     transition: all .2s;
                 }
-                .mode-label:hover { color: #4c89ff; background: #f5f8ff; border-color: #4c89ff; }
-                .mode-label:active { transform: translateY(1px); }
-                .mode-label:focus-visible { outline: 2px solid #4c7cf3; outline-offset: 2px; }
+                .icon-btn:hover { border-color: #4c89ff; color: #4c89ff; }
+                .icon-btn svg { width: 13px; height: 13px; }
+                .icon-btn .mini-mark {
+                    font-size: 8px;
+                    line-height: 1;
+                    margin-left: 1px;
+                    font-weight: 600;
+                }
+
+                /* 画布悬浮操作组：右缘垂直居中，缩放/适配/布局/显隐边（替代顶栏文字按钮） */
+                .canvas-actions {
+                    position: absolute;
+                    right: 12px;
+                    top: 50%;
+                    transform: translateY(-50%);
+                    z-index: 12;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 6px;
+                }
+                .canvas-act {
+                    min-width: 30px;
+                    height: 30px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 0 7px;
+                    border: 1px solid #d7e3f7;
+                    border-radius: 4px;
+                    background: rgba(255, 255, 255, .95);
+                    box-shadow: 0 2px 8px rgba(15, 23, 42, .08);
+                    cursor: pointer;
+                    color: #4b5563;
+                    font-size: 11px;
+                    white-space: nowrap;
+                    font-family: inherit;
+                    transition: all .2s;
+                }
+                .canvas-act:hover { border-color: #4c89ff; color: #4c89ff; }
+                .canvas-act svg { width: 14px; height: 14px; }
+                .canvas-act[hidden] { display: none; }
 
                 .search-input {
-                    width: 220px;
-                    padding: 5px 10px;
+                    width: 180px;
+                    padding: 3px 8px;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
                     font-size: 12px;
@@ -390,10 +415,11 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
 
                 .main-area {
-                    flex: 1;
+                    /* 不收缩：画布高度超出工作区时由 .detail-layout 的整体滚动条接管 */
+                    flex: 1 0 auto;
                     position: relative;
                     display: flex;
-                    min-height: 0;
+                    overflow: hidden;
                 }
 
                 .graph-wrap {
@@ -756,49 +782,29 @@ class KnowledgeGraphDetail extends HTMLElement {
                         <span class="header-meta-item" id="metaEdgePath" title=""></span>
                         <span class="header-meta-item" id="metaTime" title=""></span>
                         <span class="header-meta-item" id="breadcrumb" style="color:#4c89ff;display:none;font-weight:600;"></span>
-                        <select class="graph-picker" id="graphPicker" title="切换知识图谱（与右侧图谱栏同步）"><option value="">加载中...</option></select>
-                        <button type="button" class="sidebar-toggle" id="toggleKgSidebarBtn" title="展开/收起右侧知识图谱栏">图谱列表</button>
+                        <input class="search-input" id="searchInput" type="text" placeholder="搜索节点ID/标签..." />
+                        <button class="tool-btn" id="searchBtn" title="搜索定位">搜索</button>
+                        <button class="tool-btn" id="edgeLabelBtn" title="显示/隐藏边上的关系类型标签">边标签</button>
+                        <button class="tool-btn" id="exportJsonBtn" title="导出当前节点/边为 JSON">导出JSON</button>
+                        <button class="tool-btn" id="exportCsvBtn" title="导出当前节点/边为 CSV">导出CSV</button>
+                        <button class="tool-btn" id="edgeLevelBtn" hidden title="默认随缩放自动增减边密度（LOD）；点击可锁定精简/均衡/全量三档；全部边始终在 GPU 缓冲中">边: 自适应</button>
                         <div class="header-stats">
                             <span>节点 <strong id="statLoadedNodes">0</strong>/<span id="statTotalNodes">-</span></span>
                             <span>边 <strong id="statEdges">0</strong>/<span id="statTotalEdges">-</span></span>
                         </div>
                     </div>
-                </div>
-
-                <div class="toolbar">
-                    <input class="search-input" id="searchInput" type="text" placeholder="搜索节点ID/标签定位..." />
-                    <button class="tool-btn" id="searchBtn" title="搜索定位">搜索</button>
-                    <button class="tool-btn" id="zoomInBtn">放大</button>
-                    <button class="tool-btn" id="zoomOutBtn">缩小</button>
-                    <button class="tool-btn" id="fitBtn">适配画布</button>
-                    <button class="tool-btn" id="relayoutBtn">重新布局</button>
-                    <select class="query-mode-select" id="layoutSelect" title="切换子图布局算法">
-                        <option value="force">力导布局</option>
-                        <option value="circular">环形布局</option>
-                        <option value="dagre">层次布局</option>
-                    </select>
-                    <button class="tool-btn" id="edgeLabelBtn" title="显示/隐藏边上的关系类型标签">边标签</button>
-                    <button class="tool-btn" id="exportJsonBtn" title="导出当前节点/边为 JSON">导出JSON</button>
-                    <button class="tool-btn" id="exportCsvBtn" title="导出当前节点/边为 CSV">导出CSV</button>
-                    <button class="tool-btn" id="overviewEdgesBtn" hidden>隐藏边</button>
-                    <button class="tool-btn" id="edgeLevelBtn" hidden title="默认随缩放自动增减边密度（LOD）；点击可锁定精简/均衡/全量三档；全部边始终在 GPU 缓冲中">边: 自适应</button>
-                    <button type="button" class="mode-label" id="modeLabel" title="点击切换到全图概览">力导子图 · G6 ⇄</button>
-                </div>
-
-                <div class="query-panel" id="queryPanel">
-                    <textarea id="querySql" spellcheck="false" placeholder="SELECT * FROM knowledge_graphs.图谱名.nodes WHERE label = '部件' LIMIT 20000"></textarea>
-                    <select class="query-mode-select" id="queryMode" title="结果呈现方式">
-                        <option value="graph">出图</option>
-                        <option value="table">表格(多表SQL)</option>
-                    </select>
-                    <button type="button" class="tool-btn primary" id="queryRunBtn">运行</button>
-                    <span class="query-result-meta" id="queryMeta"></span>
+                    <div class="sql-row">
+                        <textarea id="querySql" spellcheck="false" placeholder="SELECT * FROM knowledge_graphs.图谱名.nodes WHERE label = '部件' LIMIT 20000"></textarea>
+                        <select class="query-mode-select" id="queryMode" title="结果呈现方式">
+                            <option value="graph">出图</option>
+                            <option value="table">表格</option>
+                        </select>
+                        <button type="button" class="tool-btn primary" id="queryRunBtn">运行</button>
+                        <span class="query-result-meta" id="queryMeta"></span>
+                        <span class="query-quick-chips" id="queryQuickChips"></span>
+                        <button type="button" class="query-menu-btn" id="queryMenuBtn">历史 ▾</button>
+                    </div>
                     <div class="query-menu-pop" id="queryMenuPop"></div>
-                </div>
-                <div class="query-quick-bar" id="queryQuickBar">
-                    <span class="query-quick-label">快捷查询</span>
-                    <span id="queryQuickChips"></span>
-                    <button type="button" class="query-menu-btn" id="queryMenuBtn">历史 / 收藏 ▾</button>
                 </div>
 
                 <div class="main-area">
@@ -810,7 +816,7 @@ class KnowledgeGraphDetail extends HTMLElement {
                         <div id="graphContainer"></div>
                         <div id="overviewContainer"></div>
                         <div class="overview-badge" id="overviewBadge">Sigma.js · WebGL 全图</div>
-                        <div class="graph-hint" id="graphHint">滚轮缩放画布；<b>单击节点展开其邻接关系</b>；悬浮查看属性</div>                        <div class="kg-tooltip" id="kgTooltip"></div>
+                        <div class="graph-hint" id="graphHint">滚轮缩放画布；<b>Ctrl+滚轮拉伸画布高度</b>；单击节点展开其邻接关系；悬浮查看属性</div>                        <div class="kg-tooltip" id="kgTooltip"></div>
                         <div class="legend" id="legend"></div>
                         <!-- 右下角小属性面板：展示搜索定位/悬浮到的节点或边属性 -->
                         <div class="props-panel" id="propsPanel">
@@ -829,6 +835,14 @@ class KnowledgeGraphDetail extends HTMLElement {
                         <div class="stream-progress hidden" id="streamProgress">
                             <div class="spinner"></div>
                             <span id="streamProgressText">正在流式加载局部视野...</span>
+                        </div>
+                        <!-- 画布悬浮操作组：画布右缘垂直居中（缩放/适配/布局/显隐边） -->
+                        <div class="canvas-actions">
+                            <button class="canvas-act" id="zoomInBtn" title="放大"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/><line x1="8" y1="11" x2="14" y2="11"/><line x1="11" y1="8" x2="11" y2="14"/></svg></button>
+                            <button class="canvas-act" id="zoomOutBtn" title="缩小"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/><line x1="8" y1="11" x2="14" y2="11"/></svg></button>
+                            <button class="canvas-act" id="fitBtn" title="适配画布"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M15 4h4a1 1 0 0 1 1 1v4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/><path d="M9 20H5a1 1 0 0 1-1-1v-4"/></svg></button>
+                            <button class="canvas-act" id="relayoutBtn" title="重新布局"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/></svg></button>
+                            <button class="canvas-act" id="overviewEdgesBtn" hidden title="显示/隐藏边">隐藏边</button>
                         </div>
                     </div>
                 </div>
@@ -972,6 +986,20 @@ class KnowledgeGraphDetail extends HTMLElement {
                 mark.textContent = panel.classList.contains('collapsed') ? '＋' : '−';
             }
         });
+
+        // Ctrl/Cmd + 滚轮在画布上拉伸/收起画布高度；普通滚轮仍留给 Sigma 缩放。
+        // 必须用捕获阶段拦截并阻止传播，否则 Sigma 的滚轮缩放会先吃掉事件。
+        const graphWrap = this.shadowRoot.querySelector('.graph-wrap');
+        if (graphWrap) {
+            graphWrap.addEventListener('wheel', (e) => {
+                if (!e.ctrlKey && !e.metaKey) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const cur = graphWrap.getBoundingClientRect().height;
+                const step = Math.max(90, Math.round((graphWrap.clientWidth || 800) * 0.12));
+                this._applyCanvasHeight(cur + (e.deltaY < 0 ? step : -step));
+            }, { capture: true, passive: false });
+        }
 
         // window监听只绑定一次（show会重建shadow DOM，元素级监听随重建自动更新）
         if (!this._windowBound) {
@@ -1125,6 +1153,47 @@ class KnowledgeGraphDetail extends HTMLElement {
         return { w, h, min: Math.min(w, h) };
     }
 
+    /** 画布高度下限：至少占满工作区可视区（详情页高度减去顶栏），避免收起时缩成一条 */
+    _canvasMinHeight() {
+        const layout = this.shadowRoot && this.shadowRoot.querySelector('.detail-layout');
+        const header = this.shadowRoot && this.shadowRoot.querySelector('.detail-header');
+        const avail = layout && header ? layout.clientHeight - header.offsetHeight : 0;
+        return Math.max(320, avail);
+    }
+
+    /**
+     * 设置画布高度：默认正方形（高=宽），Ctrl+滚轮可继续拉伸/收起。
+     * 高度变化后让 Sigma 重算尺寸重绘、刷新视口包围盒并按新暴露区域懒加载补点；
+     * G6 子图画布通过 window resize 处理器同步 changeSize。
+     */
+    _applyCanvasHeight(px) {
+        const area = this.shadowRoot && this.shadowRoot.querySelector('.main-area');
+        const wrap = this.shadowRoot && this.shadowRoot.querySelector('.graph-wrap');
+        if (!area || !wrap) return;
+        const w = wrap.clientWidth || area.clientWidth || 0;
+        const minH = this._canvasMinHeight();
+        const maxH = Math.max(minH, Math.min(w * 3, 6000));
+        const h = Math.round(Math.min(maxH, Math.max(minH, px)));
+        if (!h || Math.round(wrap.getBoundingClientRect().height) === h) return;
+        wrap.style.height = h + 'px';
+        if (this.overview) {
+            this.overview.resume();
+            if (this.overview._updateViewBBox) this.overview._updateViewBBox();
+            this._lazyAppendInView(true);
+        }
+        if (this.graph && !this.graph.get('destroyed')) {
+            window.dispatchEvent(new Event('resize'));
+        }
+    }
+
+    /** 首次渲染时的默认画布高度：0.62×宽度，详情页自带整体滚动条可看全画布 */
+    _applyDefaultCanvasSize() {
+        const wrap = this.shadowRoot && this.shadowRoot.querySelector('.graph-wrap');
+        if (!wrap) return;
+        const w = wrap.clientWidth || 0;
+        if (w > 0) this._applyCanvasHeight(w * 0.62);
+    }
+
     /**
      * 初始近景相机 ratio：R=12*√(n/π) 时节点密度为 1/144（单位²），
      * Sigma ratio=1 视口约 (2R*1.4)²·W·H/min²，故视野内节点数 ≈ 2.5·n·(W·H/min²)·ratio²。
@@ -1144,6 +1213,7 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     _renderInitialOverview() {
         if (!this.allNodes || !this.allNodes.length) return;
+        this._applyDefaultCanvasSize(); // 先定画布高度，初始相机 ratio 才按最终画布尺寸计算
         const R = this._fullLayoutRadius();
         const ratio = this._initialViewRatio();
         // 秒开原则：只处理首批 OVERVIEW_INIT_NODES 条！后台已到达的数万条节点
@@ -1289,8 +1359,14 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.overviewEdgeCount = ov.graph.size;
         this.updateStats();
         this.syncEdgeLevelButton();
-        // 缩放 loading 保持到本次增量落盘后短暂淡出；后台流式补充不打断它
+        // 缩放 loading 保持到增量落盘后短暂淡出；缩放触发的补充期间，
+        // 后台流式每继续补到节点/边都顺延 900ms，直到一轮无新增（补完）才淡出
         if (rescanAll) {
+            clearTimeout(this._zoomHideTimer);
+            this._zoomHideTimer = setTimeout(() => {
+                if (this._zoomLoading) this._updateStreamProgress(false);
+            }, 900);
+        } else if (this._zoomLoading && (newNodes.length || newEdges.length)) {
             clearTimeout(this._zoomHideTimer);
             this._zoomHideTimer = setTimeout(() => {
                 if (this._zoomLoading) this._updateStreamProgress(false);
@@ -2441,7 +2517,7 @@ class KnowledgeGraphDetail extends HTMLElement {
         }
         if ($('#graphHint')) {
             $('#graphHint').innerHTML = '固定全图坐标：<b>滚轮缩小</b>逐步拉远看全貌，'
-                + '<b>滚轮放大</b>看局部细节；单击节点查看属性；点击层级标签筛选';
+                + '<b>滚轮放大</b>看局部细节；<b>Ctrl+滚轮拉伸画布高度</b>；单击节点查看属性；点击层级标签筛选';
         }
         this.updateOverviewBadge();
         this.updateStats();

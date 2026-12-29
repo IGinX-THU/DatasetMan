@@ -994,6 +994,10 @@ public class GraphQueryService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", graph.getId());
         map.put("name", graph.getName());
+        map.put("description", graph.getDescription());
+        map.put("nodePath", graph.getNodePath());
+        map.put("edgePath", graph.getEdgePath());
+        map.put("createTime", graph.getCreateTime());
         map.put("nodeCount", graph.getNodeCount());
         map.put("edgeCount", graph.getEdgeCount());
         return map;
