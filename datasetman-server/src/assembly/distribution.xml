@@ -55,6 +55,7 @@
                 <include>application*.yaml</include>
                 <include>application*.properties</include>
                 <include>logback-spring.xml</include>
+                <include>ehcache.xml</include>
             </includes>
         </fileSet>
 

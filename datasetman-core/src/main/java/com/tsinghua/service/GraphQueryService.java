@@ -7,6 +7,8 @@ import com.tsinghua.entity.KnowledgeGraphEntity;
 import com.tsinghua.util.ConvertUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -76,8 +78,13 @@ public class GraphQueryService {
     @Autowired
     private GraphQueryCacheService graphQueryCacheService;
 
+    /** 自注入代理：让类内自动分流入口通过 Spring AOP 调用 @Cacheable 方法 */
+    @Lazy
+    @Autowired
+    private GraphQueryService self;
+
     /**
-     * 执行图查询。
+     * 执行图查询（先查 Spring Cache，命中直接短路，不执行主 SQL）。
      *
      * @param name  图谱名
      * @param sql   用户写的单表 IGinX SELECT
@@ -85,7 +92,43 @@ public class GraphQueryService {
      * @return 含 nodes / edges / elapsedMs / executedSql / totalNodes / totalEdges 的 Map
      */
     public Map<String, Object> query(String name, String sql) {
-        return queryInternal(name, sql, null);
+        long start = System.currentTimeMillis();
+        KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+        if (graph == null) {
+            throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
+        }
+        String safeSql = validateAndScope(sql, graph);
+        Object cached = graphQueryCacheService.get(graphQueryKey(name, graph.getId(), safeSql));
+        if (cached instanceof Map) {
+            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
+            hit.put("cacheHit", true);
+            hit.put("elapsedMs", System.currentTimeMillis() - start);
+            return hit;
+        }
+        return self.queryCached(name, graph.getId(), safeSql, null);
+    }
+
+    /** 图查询缓存键：图谱名 + 图谱版本(graphId) + 查询类型 + 规范化后的 SQL */
+    public static String graphQueryKey(String name, long graphId, String safeSql) {
+        return name + "|" + graphId + "|query|full|" + safeSql;
+    }
+
+    private static void writeJson(javax.servlet.http.HttpServletResponse response,
+                                  com.fasterxml.jackson.databind.ObjectMapper mapper,
+                                  Object body) throws java.io.IOException {
+        response.setContentType("application/json;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.BufferedWriter(response.getWriter(), 64 * 1024));
+        pw.println(mapper.writeValueAsString(body));
+        pw.flush();
+    }
+
+    /** 声明式缓存入口：键不含 preloaded，命中后可复用已执行的主查询行 */
+    @Cacheable(cacheNames = GraphQueryCacheService.CACHE_NAME,
+            key = "#name + '|' + #graphId + '|query|full|' + #sql")
+    public Map<String, Object> queryCached(String name, long graphId, String sql,
+                                           List<Map<String, Object>> preloaded) {
+        return queryInternal(name, sql, preloaded);
     }
 
     /**
@@ -99,14 +142,6 @@ public class GraphQueryService {
         }
 
         String safeSql = validateAndScope(sql, graph);
-        String cacheKey = graph.getName() + "|" + graph.getId() + "|query|full|" + safeSql;
-        Object cached = graphQueryCacheService.get(cacheKey);
-        if (cached instanceof Map) {
-            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
-            hit.put("cacheHit", true);
-            hit.put("elapsedMs", System.currentTimeMillis() - start);
-            return hit;
-        }
 
         // 执行主查询：全量返回，不做任何抽样或截断（对齐 Neo4j：结果规模只由 SQL 决定）
         List<Map<String, Object>> records = preloaded;
@@ -181,7 +216,6 @@ public class GraphQueryService {
         result.put("executedSql", safeSql);
         result.put("resultType", isNodeResult ? "node" : "edge");
         result.put("cacheHit", false);
-        graphQueryCacheService.put(cacheKey, result);
         return result;
     }
 
@@ -205,11 +239,22 @@ public class GraphQueryService {
      * >2 万行才切到 NDJSON 逐行流式（固定圆盘 + 视口懒加载）。不看 SQL 有无 LIMIT。
      */
     public void queryAuto(String name, String sql, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        long start = System.currentTimeMillis();
         KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
         if (graph == null) {
             throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
         }
         String safeSql = validateAndScope(sql, graph);
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        // 缓存命中检查前置于主查询：命中连 IGinX 主 SQL 都不执行
+        Object cached = graphQueryCacheService.get(graphQueryKey(name, graph.getId(), safeSql));
+        if (cached instanceof Map) {
+            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
+            hit.put("cacheHit", true);
+            hit.put("elapsedMs", System.currentTimeMillis() - start);
+            writeJson(response, mapper, com.tsinghua.model.Result.success(hit));
+            return;
+        }
         List<Map<String, Object>> records;
         try {
             records = ConvertUtil.getRecords(iginxSession.executeSql(ensureSemicolon(safeSql)));
@@ -219,13 +264,8 @@ public class GraphQueryService {
         }
         boolean small = records == null || records.size() <= STREAM_SCALE_THRESHOLD;
         if (small) {
-            Map<String, Object> data = queryInternal(name, sql, records);
-            response.setContentType("application/json;charset=UTF-8");
-            response.setHeader("Cache-Control", "no-cache");
-            java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.BufferedWriter(response.getWriter(), 64 * 1024));
-            pw.println(new com.fasterxml.jackson.databind.ObjectMapper()
-                    .writeValueAsString(com.tsinghua.model.Result.success(data)));
-            pw.flush();
+            Map<String, Object> data = self.queryCached(name, graph.getId(), safeSql, records);
+            writeJson(response, mapper, com.tsinghua.model.Result.success(data));
         } else {
             response.setContentType("application/x-ndjson;charset=UTF-8");
             response.setHeader("Cache-Control", "no-cache");
@@ -477,60 +517,18 @@ public class GraphQueryService {
             streamFullGraph(name, response.getWriter());
             return;
         }
+        String cacheKey = fullGraphCacheKey(name, graph.getId());
+        Object cached = graphQueryCacheService.get(cacheKey);
+        if (cached instanceof Map) {
+            Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
+            hit.put("cacheHit", true);
+            hit.put("elapsedMs", System.currentTimeMillis() - start);
+            writeJson(response, mapper, com.tsinghua.model.Result.success(hit));
+            return;
+        }
         try {
-            KnowledgeGraphService.NodeTableMeta nodeMeta =
-                    KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
-            KnowledgeGraphService.EdgeTableMeta edgeMeta =
-                    KnowledgeGraphService.EdgeTableMeta.fromJson(graph.getEdgeColumns());
-            String nodePath = graph.getNodePath();
-            String edgePath = graph.getEdgePath();
-            String labelCol = quoteCol(nodeMeta.labelColumn == null ? nodeMeta.idColumn : nodeMeta.labelColumn);
-            String srcCol = quoteCol(edgeMeta.sourceColumn);
-            String tgtCol = quoteCol(edgeMeta.targetColumn);
-            String typeCol = quoteCol(edgeMeta.typeColumn == null ? edgeMeta.sourceColumn : edgeMeta.typeColumn);
-
-            List<Map<String, Object>> nodes = new ArrayList<>();
-            List<Map<String, Object>> edges = new ArrayList<>();
-            java.util.List<Map<String, Object>> nodeRows = ConvertUtil.getRecords(iginxSession.executeSql(
-                    "SELECT " + quoteCol(nodeMeta.idColumn) + "," + labelCol + " FROM " + nodePath + ";"));
-            if (nodeRows != null) {
-                for (Map<String, Object> row : nodeRows) {
-                    String id = cellValue(row, nodePath, nodeMeta.idColumn);
-                    if (id == null) {
-                        continue;
-                    }
-                    String labelRaw = cellValue(row, nodePath, nodeMeta.labelColumn);
-                    Map<String, Object> node = new LinkedHashMap<>();
-                    node.put("id", id);
-                    node.put("label", labelRaw == null || labelRaw.isEmpty() ? id : labelRaw);
-                    node.put("labelType", labelRaw == null || labelRaw.isEmpty() ? "未分类" : labelRaw);
-                    node.put("properties", new LinkedHashMap<String, Object>());
-                    nodes.add(node);
-                }
-            }
-            java.util.List<Map<String, Object>> edgeRows = ConvertUtil.getRecords(iginxSession.executeSql(
-                    "SELECT " + srcCol + "," + tgtCol + "," + typeCol + " FROM " + edgePath + ";"));
-            if (edgeRows != null) {
-                for (Map<String, Object> row : edgeRows) {
-                    String src = cellValue(row, edgePath, edgeMeta.sourceColumn);
-                    String tgt = cellValue(row, edgePath, edgeMeta.targetColumn);
-                    if (src == null || tgt == null) {
-                        continue;
-                    }
-                    edges.add(toG6Edge(row, edgePath, edgeMeta));
-                }
-            }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("graph", graphSummary(graph));
-            data.put("nodes", nodes);
-            data.put("edges", edges);
-            data.put("totalNodes", nodes.size());
-            data.put("totalEdges", edges.size());
-            data.put("elapsedMs", System.currentTimeMillis() - start);
-            response.setContentType("application/json;charset=UTF-8");
-            java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.BufferedWriter(response.getWriter(), 64 * 1024));
-            pw.println(mapper.writeValueAsString(com.tsinghua.model.Result.success(data)));
-            pw.flush();
+            Map<String, Object> data = self.loadFullGraphSmallCached(name, graph.getId());
+            writeJson(response, mapper, com.tsinghua.model.Result.success(data));
         } catch (Exception e) {
             log.error("非流式全图加载失败, graph={}", name, e);
             response.setContentType("application/json;charset=UTF-8");
@@ -538,6 +536,79 @@ public class GraphQueryService {
                     com.tsinghua.model.Result.error("全图加载失败: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()))));
             response.getWriter().flush();
         }
+    }
+
+    /** 非流式全图缓存键：图谱名 + 图谱版本(graphId) + 查询类型 */
+    public static String fullGraphCacheKey(String name, long graphId) {
+        return name + "|" + graphId + "|full|json";
+    }
+
+    /** 小图全量构建（Spring Cache 声明式缓存；Ehcache 超限自动落盘） */
+    @Cacheable(cacheNames = GraphQueryCacheService.CACHE_NAME,
+            key = "#name + '|' + #graphId + '|full|json'")
+    public Map<String, Object> loadFullGraphSmallCached(String name, long graphId) {
+        long start = System.currentTimeMillis();
+        KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+        if (graph == null) {
+            throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
+        }
+        KnowledgeGraphService.NodeTableMeta nodeMeta =
+                KnowledgeGraphService.NodeTableMeta.fromJson(graph.getNodeColumns());
+        KnowledgeGraphService.EdgeTableMeta edgeMeta =
+                KnowledgeGraphService.EdgeTableMeta.fromJson(graph.getEdgeColumns());
+        String nodePath = graph.getNodePath();
+        String edgePath = graph.getEdgePath();
+        String labelCol = quoteCol(nodeMeta.labelColumn == null ? nodeMeta.idColumn : nodeMeta.labelColumn);
+        String srcCol = quoteCol(edgeMeta.sourceColumn);
+        String tgtCol = quoteCol(edgeMeta.targetColumn);
+        String typeCol = quoteCol(edgeMeta.typeColumn == null ? edgeMeta.sourceColumn : edgeMeta.typeColumn);
+
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        List<Map<String, Object>> edges = new ArrayList<>();
+        java.util.List<Map<String, Object>> nodeRows;
+        java.util.List<Map<String, Object>> edgeRows;
+        try {
+            nodeRows = ConvertUtil.getRecords(iginxSession.executeSql(
+                    "SELECT " + quoteCol(nodeMeta.idColumn) + "," + labelCol + " FROM " + nodePath + ";"));
+            edgeRows = ConvertUtil.getRecords(iginxSession.executeSql(
+                    "SELECT " + srcCol + "," + tgtCol + "," + typeCol + " FROM " + edgePath + ";"));
+        } catch (cn.edu.tsinghua.iginx.exception.SessionException e) {
+            log.error("非流式全图查询失败, graph={}", name, e);
+            throw new RuntimeException("非流式全图查询失败: " + e.getMessage(), e);
+        }
+        if (nodeRows != null) {
+            for (Map<String, Object> row : nodeRows) {
+                String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                if (id == null) {
+                    continue;
+                }
+                String labelRaw = cellValue(row, nodePath, nodeMeta.labelColumn);
+                Map<String, Object> node = new LinkedHashMap<>();
+                node.put("id", id);
+                node.put("label", labelRaw == null || labelRaw.isEmpty() ? id : labelRaw);
+                node.put("labelType", labelRaw == null || labelRaw.isEmpty() ? "未分类" : labelRaw);
+                node.put("properties", new LinkedHashMap<String, Object>());
+                nodes.add(node);
+            }
+        }
+        if (edgeRows != null) {
+            for (Map<String, Object> row : edgeRows) {
+                String src = cellValue(row, edgePath, edgeMeta.sourceColumn);
+                String tgt = cellValue(row, edgePath, edgeMeta.targetColumn);
+                if (src == null || tgt == null) {
+                    continue;
+                }
+                edges.add(toG6Edge(row, edgePath, edgeMeta));
+            }
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("graph", graphSummary(graph));
+        data.put("nodes", nodes);
+        data.put("edges", edges);
+        data.put("totalNodes", nodes.size());
+        data.put("totalEdges", edges.size());
+        data.put("elapsedMs", System.currentTimeMillis() - start);
+        return data;
     }
 
     public void streamFullGraph(String name, java.io.Writer out) {
@@ -779,13 +850,25 @@ public class GraphQueryService {
             throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
         }
         String safeSql = validateMultiSql(sql, graph);
-        String cacheKey = graph.getName() + "|" + graph.getId() + "|multi|full|" + safeSql;
+        String cacheKey = name + "|" + graph.getId() + "|multi|full|" + safeSql;
         Object cached = graphQueryCacheService.get(cacheKey);
         if (cached instanceof Map) {
             Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
             hit.put("cacheHit", true);
             hit.put("elapsedMs", System.currentTimeMillis() - start);
             return hit;
+        }
+        return self.queryMultiCached(name, graph.getId(), safeSql);
+    }
+
+    /** 多表查询的声明式缓存入口 */
+    @Cacheable(cacheNames = GraphQueryCacheService.CACHE_NAME,
+            key = "#name + '|' + #graphId + '|multi|full|' + #safeSql")
+    public Map<String, Object> queryMultiCached(String name, long graphId, String safeSql) {
+        long start = System.currentTimeMillis();
+        KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
+        if (graph == null) {
+            throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
         }
 
         SessionExecuteSqlResult raw;
@@ -807,7 +890,6 @@ public class GraphQueryService {
         result.put("elapsedMs", System.currentTimeMillis() - start);
         result.put("executedSql", safeSql);
         result.put("cacheHit", false);
-        graphQueryCacheService.put(cacheKey, result);
         return result;
     }
 

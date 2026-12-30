@@ -103,6 +103,22 @@
             <version>0.7.0</version>
         </dependency>
 
+        <!-- Spring Cache：声明式 @Cacheable -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+
+        <!-- Ehcache 3 (JCache)：heap → offheap → disk 三级存储，大结果落盘不撑爆堆 -->
+        <dependency>
+            <groupId>javax.cache</groupId>
+            <artifactId>cache-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.ehcache</groupId>
+            <artifactId>ehcache</artifactId>
+        </dependency>
+
     </dependencies>
 
     <build>

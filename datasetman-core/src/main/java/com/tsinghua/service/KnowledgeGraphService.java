@@ -17,6 +17,8 @@ import com.tsinghua.entity.KnowledgeGraphEntity;
 import com.tsinghua.util.ConvertUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -95,6 +97,11 @@ public class KnowledgeGraphService {
 
     @Autowired
     private GraphSecondaryIndexService graphSecondaryIndexService;
+
+    /** 自注入代理：让 getGraphSample 通过 Spring AOP 调用 @Cacheable 方法 */
+    @Lazy
+    @Autowired
+    private KnowledgeGraphService self;
 
     /**
      * 上传图谱：节点/关系CSV参考创建数据集的导入逻辑（Base64解码→临时文件→LOAD DATA FROM INFILE）
@@ -1050,11 +1057,20 @@ public class KnowledgeGraphService {
         if (cached instanceof Map) {
             return (Map<String, Object>) cached;
         }
+        return self.getGraphSampleCached(name, graph.getId(), sampleSize);
+    }
+
+    /** 抽样构建的声明式缓存入口（Spring Cache + Ehcache 落盘） */
+    @Cacheable(cacheNames = GraphQueryCacheService.CACHE_NAME,
+            key = "#name + '|' + #graphId + '|sample|' + #sampleSize")
+    public Map<String, Object> getGraphSampleCached(String name, long graphId, int sampleSize) {
+        KnowledgeGraphEntity graph = queryByName(name);
+        if (graph == null) {
+            throw new RuntimeException("知识图谱不存在或无权访问: " + name);
+        }
         GraphSecondaryIndexService.GraphIndex idx = graphSecondaryIndexService.ensureReady(graph, false);
         if (idx != null) {
-            Map<String, Object> data = buildSampleFromIndex(graph, idx, sampleSize);
-            graphQueryCacheService.put(cacheKey, data);
-            return data;
+            return buildSampleFromIndex(graph, idx, sampleSize);
         }
 
         NodeTableMeta nodeMeta = NodeTableMeta.fromJson(graph.getNodeColumns());
@@ -1145,7 +1161,6 @@ public class KnowledgeGraphService {
         data.put("mode", "sample");
         data.put("nodes", sampledNodes);
         data.put("edges", edges);
-        graphQueryCacheService.put(cacheKey, data);
         return data;
     }
 
