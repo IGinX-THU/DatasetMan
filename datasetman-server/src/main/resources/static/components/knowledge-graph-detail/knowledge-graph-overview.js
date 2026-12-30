@@ -56,6 +56,7 @@ class KnowledgeGraphOverview {
         this._lastAppliedLod = 1;
         this._lodTimer = null;
         this._refreshTimer = null;
+        this._pendingRefresh = false;   // 增量刷新排队中（供宿主 loading 生命周期判定）
         this._nodeTypeFilter = new Set();  // 被隐藏的节点类别
         this._edgeTypeFilter = new Set();  // 被隐藏的关系类型
         this._hiddenNodeCache = new Map(); // 颜色 -> 隐藏版节点属性对象（复用，避免 refresh 产生海量临时对象）
@@ -228,13 +229,36 @@ class KnowledgeGraphOverview {
         const neigh = new Set([id]);
         this.graph.forEachNeighbor(id, (nb) => neigh.add(nb));
         this._spotlight = neigh;
-        this.renderer.refresh();
+        this.requestRefresh();
     }
 
     clearSpotlight() {
         if (!this._spotlight) return;
         this._spotlight = null;
-        if (this.renderer) this.renderer.refresh();
+        if (this.renderer) this.requestRefresh();
+    }
+
+    /**
+     * 增量刷新入口（固定/力导向所有模式共用）：
+     * 走 Sigma 的 scheduleRefresh 合并同一帧内的多次请求，并用 soft process
+     * 复用已分配的 GPU 缓冲与索引（跳过 allocate/computeIndices 的大数组重建），
+     * 避免流式每批 append / FA2 精化各触发一次同步全量 refresh 阻塞主线程。
+     */
+    requestRefresh(hard = false) {
+        if (!this.renderer || this._destroyed) return;
+        this._pendingRefresh = true;
+        if (hard || typeof this.renderer._scheduleRefresh !== 'function') {
+            this.renderer.scheduleRefresh();
+        } else {
+            this.renderer.needToSoftProcess = true;
+            this.renderer._scheduleRefresh();
+        }
+    }
+
+    /** 是否仍有未完成的增量刷新（宿主 loading 据此等待渲染真正落盘） */
+    hasPendingRefresh() {
+        const r = this.renderer;
+        return !!(this._pendingRefresh || (r && (r.needToProcess || r.needToSoftProcess || r.renderFrame)));
     }
 
     /**
@@ -333,8 +357,8 @@ class KnowledgeGraphOverview {
         const FA2 = window.ForceAtlas2;
         if (!FA2 || typeof FA2.assign !== 'function') return;
         // 迭代数按规模自适应：渐进扩容档位（≤2k）只做 40 轮快速精化，
-        // 避免每次缩放重建阻塞数秒；5 万节点全图仍用 60 轮保证簇间空隙
-        const ITER = nodeCount > 30000 ? 60 : nodeCount > 8000 ? 100 : nodeCount > 2000 ? 80 : 40;
+        // 避免每次缩放重建阻塞数秒；大图降低轮数，后续仍由宿主 refineForce 渐进收敛
+        const ITER = nodeCount > 30000 ? 24 : nodeCount > 8000 ? 60 : nodeCount > 2000 ? 80 : 40;
         const CHUNK = KnowledgeGraphOverview.FA2_CHUNK;
         const settings = {
             barnesHutOptimize: nodeCount > 1500,   // 大图用 Barnes-Hut：斥力 O(N²) → O(N log N)
@@ -695,6 +719,15 @@ class KnowledgeGraphOverview {
         const renderer = this.renderer;
         const toModel = (key) => this.nodeModel(key);
 
+        // 刷新真正完成（process + render）后清掉排队标记，宿主据此决定何时淡出 loading
+        const origRefresh = renderer._refresh;
+        if (typeof origRefresh === 'function') {
+            renderer._refresh = () => {
+                try { return origRefresh.call(renderer); }
+                finally { this._pendingRefresh = false; }
+            };
+        }
+
         // 只认「用户主动放大」手势：Sigma 的滚轮监听挂在内层 canvas 上并 stopPropagation，
         // 外层容器收不到 wheel，必须订阅 mouseCaptor。delta > 0 = 放大（getWheelDelta 取反 deltaY）。
         // 程序化相机动画（切图、飞入、居中）不会置位，因此不会误触发自动切换。
@@ -759,7 +792,7 @@ class KnowledgeGraphOverview {
                 try { this.renderer.render(); } catch (e) { /* 尺寸切换瞬间的竞态，忽略 */ }
                 clearTimeout(this._resizeTimer);
                 this._resizeTimer = setTimeout(() => {
-                    if (this.renderer) this.renderer.refresh();
+                    if (this.renderer) this.requestRefresh();
                 }, 250);
             };
             window.addEventListener('resize', renderer.activeListeners.handleResize);
@@ -923,7 +956,7 @@ class KnowledgeGraphOverview {
             return this.edgeMode;
         }
         this._applyEdgeFilter();
-        if (this.renderer) this.renderer.refresh();
+        if (this.renderer) this.requestRefresh();
         if (this.hooks.onEdgeModeChange) this.hooks.onEdgeModeChange();
         return this.edgeMode;
     }
@@ -1109,7 +1142,7 @@ class KnowledgeGraphOverview {
         const bboxChanged = force === true ? false : this._updateViewBBox();
         if (this.edgeMode !== 'auto') {
             if (!force) {
-                if (nodeLodChanged || sizeDrifted || bboxChanged) this.renderer.refresh();
+                if (nodeLodChanged || sizeDrifted || bboxChanged) this.requestRefresh();
                 this._lastSizeRatio = this._camRatio || 1;
             }
             return;
@@ -1131,7 +1164,7 @@ class KnowledgeGraphOverview {
         this._lastAppliedLod = idx;
         this._lastSizeRatio = this._camRatio || 1;
         if (!thresholdChanged && (crossed || sizeDrifted || nodeLodChanged || bboxChanged)) {
-            this.renderer.refresh();
+            this.requestRefresh();
         }
         if (crossed && this.hooks.onLodChange) {
             this.hooks.onLodChange(idx, levels[idx]);
@@ -1143,7 +1176,7 @@ class KnowledgeGraphOverview {
         if (!this.renderer) return;
         clearTimeout(this._refreshTimer);
         this._refreshTimer = setTimeout(() => {
-            if (this.renderer) this.renderer.refresh();
+            if (this.renderer) this.requestRefresh();
         }, 120);
     }
 
@@ -1310,22 +1343,46 @@ class KnowledgeGraphOverview {
         const colorOf = this._colorOf || (() => '#5B8FF9');
         const sizeTotal = this._sizeTotal || 1;
         let addNodes = 0, addEdges = 0;
+        // 本批度数 + 邻域锚点：新节点不必等下一次全量建图统计就能按真实连接度定尺寸，
+        // 力导向模式下还能直接吸附到「已入图邻居」的质心，无需反复跑昂贵的 FA2 才能成簇
+        const batchDeg = new Map();
+        const anchor = force ? new Map() : null;
+        for (let i = 0; i < edges.length; i++) {
+            const s = String(edges[i].source), t = String(edges[i].target);
+            batchDeg.set(s, (batchDeg.get(s) || 0) + 1);
+            batchDeg.set(t, (batchDeg.get(t) || 0) + 1);
+            if (force) {
+                if (graph.hasNode(s) && !graph.hasNode(t)) {
+                    const a = graph.getNodeAttributes(s), acc = anchor.get(t) || { x: 0, y: 0, n: 0 };
+                    acc.x += a.x; acc.y += a.y; acc.n++; anchor.set(t, acc);
+                } else if (graph.hasNode(t) && !graph.hasNode(s)) {
+                    const a = graph.getNodeAttributes(t), acc = anchor.get(s) || { x: 0, y: 0, n: 0 };
+                    acc.x += a.x; acc.y += a.y; acc.n++; anchor.set(s, acc);
+                }
+            }
+        }
 
         for (let i = 0; i < nodes.length; i++) {
             const n = nodes[i];
             const id = String(n.id);
             if (graph.hasNode(id)) continue;
-            const deg = (this.nodeIndex.get(id) || {}).degree || 0;
+            const deg = (this.nodeIndex.get(id) || {}).degree || batchDeg.get(id) || 0;
             const rawLabel = String(n.label == null ? id : n.label);
             const labelType = String(n.labelType || '未分类');
             let gx = Number(n.x) || 0, gy = Number(n.y) || 0;
             if (force) {
-                // 渐进式力导向：新节点先随机撒在圆盘内，紧随其后的 FA2 精化会把
-                // 相连节点拉到一起（此时节点尚未入图，不能查邻居质心）
-                const rr = (this._radius || 100) * Math.sqrt(Math.random()) * 0.9;
-                const th = Math.random() * 2 * Math.PI;
-                gx = rr * Math.cos(th);
-                gy = rr * Math.sin(th);
+                const anc = anchor.get(id);
+                if (anc && anc.n) {
+                    // 贴着已入图邻居聚簇：轻微扰动避免重合，簇结构随流式加载自然生长
+                    const j = 6 + Math.min(10, Math.sqrt(deg) * 2);
+                    gx = anc.x / anc.n + (Math.random() - 0.5) * j;
+                    gy = anc.y / anc.n + (Math.random() - 0.5) * j;
+                } else {
+                    const rr = (this._radius || 100) * Math.sqrt(Math.random()) * 0.9;
+                    const th = Math.random() * 2 * Math.PI;
+                    gx = rr * Math.cos(th);
+                    gy = rr * Math.sin(th);
+                }
             }
             graph.addNode(id, {
                 x: gx,
@@ -1344,27 +1401,32 @@ class KnowledgeGraphOverview {
 
         const palette = KnowledgeGraphOverview.EDGE_PALETTE;
         const maxTypes = KnowledgeGraphOverview.MAX_EDGE_TYPES;
+        // 按关系类型复用属性对象：每批上万条边不再分配上万个临时对象
+        const edgeAttrCache = this._appendEdgeAttrCache || (this._appendEdgeAttrCache = new Map());
         for (let i = 0; i < edges.length; i++) {
             const e = edges[i];
             const s = String(e.source), t = String(e.target);
             if (!graph.hasNode(s) || !graph.hasNode(t)) continue;
             const relType = String(e.label || e.type || e.labelType || '');
-            let color = this.edgeTypeColors.get(relType);
-            if (!color) {
-                color = this.edgeTypeColors.size < maxTypes
-                    ? palette[this.edgeTypeColors.size % palette.length]
-                    : KnowledgeGraphOverview.EDGE_COLOR;
-                this.edgeTypeColors.set(relType, color);
+            let attrs = edgeAttrCache.get(relType);
+            if (!attrs) {
+                let color = this.edgeTypeColors.get(relType);
+                if (!color) {
+                    color = this.edgeTypeColors.size < maxTypes
+                        ? palette[this.edgeTypeColors.size % palette.length]
+                        : KnowledgeGraphOverview.EDGE_COLOR;
+                    this.edgeTypeColors.set(relType, color);
+                }
+                attrs = { type: 'line', size: KnowledgeGraphOverview.EDGE_SIZE, color };
+                edgeAttrCache.set(relType, attrs);
             }
-            graph.addDirectedEdgeWithKey('e' + (this._edgeSeq++), s, t, {
-                type: 'line', size: KnowledgeGraphOverview.EDGE_SIZE, color
-            });
+            graph.addDirectedEdgeWithKey('e' + (this._edgeSeq++), s, t, attrs);
             this._edgeTypeByIndex.push(relType);
             this._edgeTypeCounts.set(relType, (this._edgeTypeCounts.get(relType) || 0) + 1);
             addEdges++;
         }
         this._edgeCount = graph.size;
-        if (addNodes || addEdges) this.renderer.refresh();
+        if (addNodes || addEdges) this.requestRefresh();
         return { nodes: addNodes, edges: addEdges };
     }
 
@@ -1376,10 +1438,12 @@ class KnowledgeGraphOverview {
     refineForce(iterations = 20) {
         const FA2 = window.ForceAtlas2;
         if (!FA2 || typeof FA2.assign !== 'function') return false;
-        if (!this.graph || this._destroyed || this._fixedLayout || !this.renderer) return false;
+        if (!this.graph || this._destroyed || this._fixedLayout || !this.renderer || this._rendering) return false;
         const nodeCount = this.graph.order;
-        // 迭代数随规模自适应：5 万点每轮 FA2 + refresh 开销明显，节流周期内跑太多轮会掉帧
-        const iters = Math.min(iterations, nodeCount > 30000 ? 12 : 20);
+        // 迭代数随规模自适应：实测 2 万点 10 轮 FA2 约 1.6s，
+        // 大图每次只跑 1~2 轮（宿主按规模拉长节流间隔），配合邻域质心吸附渐进成簇
+        const cap = nodeCount > 30000 ? 2 : nodeCount > 10000 ? 3 : 20;
+        const iters = Math.min(iterations, cap);
         const settings = {
             barnesHutOptimize: nodeCount > 1500,
             barnesHutTheta: 1.2,
@@ -1394,7 +1458,7 @@ class KnowledgeGraphOverview {
         } catch (e) {
             return false;
         }
-        this.renderer.refresh();
+        this.requestRefresh();
         return true;
     }
 
@@ -1410,6 +1474,8 @@ class KnowledgeGraphOverview {
     destroy() {
         this._destroyed = true;
         this._rendering = false;
+        this._pendingRefresh = false;
+        this._appendEdgeAttrCache = null;
         clearTimeout(this._resizeTimer);
         clearTimeout(this._lodTimer);
         clearTimeout(this._refreshTimer);

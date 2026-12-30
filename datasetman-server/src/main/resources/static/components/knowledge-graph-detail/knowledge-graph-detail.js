@@ -1084,7 +1084,14 @@ class KnowledgeGraphDetail extends HTMLElement {
             this._fullStreamState = 'done';
             this._fullStreamFirstBatchResolve = null;
             console.log(`[知识图谱] 全图流式完成：${done.totalNodes} 节点 / ${done.totalEdges} 边 · ${done.elapsedMs}ms（渲染仍由缩放懒加载驱动）`);
-            this._updateStreamProgress(false);
+            // 大图渐进式力导向：流结束后补一轮少量 FA2 精化收拢簇团（流式期间只做邻域质心吸附）
+            const ov = this.overview;
+            if (ov && !ov._fixedLayout && ov.graph && ov.graph.order > 10000) {
+                ov.refineForce(6);
+            }
+            // 缩放累计 loading 必须等已接收的节点/边真正灌入并刷新完才淡出
+            if (this._zoomLoading) this._scheduleZoomLoadingHide();
+            else this._updateStreamProgress(false);
         }).catch(err => {
             // 切换右侧面板/图谱时 hide()→destroyGraph() 会主动 abort 流式请求，
             // 这是正常取消，不是加载失败，不能弹错误提示
@@ -1097,7 +1104,8 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
             if (this._fullStreamSeq !== streamId) return;
             this._fullStreamState = 'failed';
-            this._updateStreamProgress(false);
+            if (this._zoomLoading) this._scheduleZoomLoadingHide();
+            else this._updateStreamProgress(false);
             this._fullStreamFirstBatchResolve = null;
             console.error('[知识图谱] 全图流式加载失败:', err);
             this.showMessage('全图流式加载失败: ' + err.message);
@@ -1394,12 +1402,7 @@ class KnowledgeGraphDetail extends HTMLElement {
         }
         if (!newNodes.length && !newEdges.length) {
             if (capMessage) this.showMessage(capMessage);
-            if (rescanAll && this._zoomLoading) {
-                clearTimeout(this._zoomHideTimer);
-                this._zoomHideTimer = setTimeout(() => {
-                    if (this._zoomLoading) this._updateStreamProgress(false);
-                }, 900);
-            }
+            if (this._zoomLoading) this._scheduleZoomLoadingHide();
             return;
         }
         let added = { nodes: 0, edges: 0 };
@@ -1418,38 +1421,69 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.syncEdgeLevelButton();
         // 力导向模式：有新增就节流跑一轮 FA2 精化，让布局随流式加载逐渐聚簇收敛
         if (forceMode && (added.nodes || added.edges)) this._queueForceRefine();
-        // 缩放 loading 保持到增量落盘后短暂淡出；缩放触发的补充期间，
-        // 后台流式每继续补到节点/边都顺延 900ms，直到一轮无新增（补完）才淡出
-        if (rescanAll) {
-            clearTimeout(this._zoomHideTimer);
-            this._zoomHideTimer = setTimeout(() => {
-                if (this._zoomLoading) this._updateStreamProgress(false);
-            }, 900);
-        } else if (this._zoomLoading && (newNodes.length || newEdges.length)) {
-            clearTimeout(this._zoomHideTimer);
-            this._zoomHideTimer = setTimeout(() => {
-                if (this._zoomLoading) this._updateStreamProgress(false);
-            }, 900);
-        } else if (this.overviewEdgeCount > 0 && !this._zoomLoading) {
-            this._updateStreamProgress(false);
-        }
+        // 统一 loading 生命周期：节点/边灌入后不立刻淡出，等 Sigma 软刷新真正落盘
+        if (this._zoomLoading) this._scheduleZoomLoadingHide();
+        else if (this.overviewEdgeCount > 0) this._updateStreamProgress(false);
         console.log(`[知识图谱] 缩放懒加载：+${added.nodes} 节点 / +${added.edges} 边`
             + `（画布 ${this.overviewNodeCount} 节点 / ${this.overviewEdgeCount} 边，相机 ratio ${(ov.getCameraRatio ? ov.getCameraRatio() : 1).toFixed(4)}）`);
         if (capMessage) this.showMessage(capMessage);
     }
 
     /**
-     * 渐进式力导向精化（节流 1.2s）：流式加载期间每次增量灌入后排队跑一轮 FA2，
-     * 2 万点以内毫秒级开销；流结束/组件销毁后定时器自然失效。
+     * 统一「正在累计关系并补充当前视野 / 优化布局」loading 生命周期。
+     * 旧实现按 900ms 定时器盲关，导致节点渲染完、边还在流式到达或 Sigma 刷新未落盘时
+     * loading 提前消失；现在逐项检查：
+     *   1. 后台流是否仍在 active；
+     *   2. 已接收数据是否已全部灌入 Sigma（游标是否追上 allNodes/allEdges）；
+     *   3. 概览是否仍在异步建图 / 有未完成的软刷新；
+     *   4. 力导向 FA2 精化是否仍排队。
+     * 全部就绪后再短暂稳定一帧才淡出，保证「补完边再结束 loading」。
+     */
+    _scheduleZoomLoadingHide() {
+        if (!this._zoomLoading || this._switching) return;
+        clearTimeout(this._zoomHideTimer);
+        const stillBusy = () => {
+            const ov = this.overview;
+            const forceMode = !!(ov && !ov._fixedLayout);
+            return this._fullStreamState === 'active'
+                || (this._lazyNodeCursor || 0) < (this.allNodes || []).length
+                || (this._lazyEdgeCursor || 0) < (this.allEdges || []).length
+                || !!(ov && (ov._rendering || (ov.hasPendingRefresh && ov.hasPendingRefresh())))
+                || (forceMode && !!this._forceRefineTimer);
+        };
+        const check = (final) => {
+            this._zoomHideTimer = null;
+            if (!this._zoomLoading || this._switching) return;
+            if (stillBusy()) {
+                this._scheduleZoomLoadingHide();
+                return;
+            }
+            if (!final) {
+                // 稳定一帧，避免边刚到齐就与下一批刷新竞态
+                this._zoomHideTimer = setTimeout(() => check(true), 240);
+            } else {
+                this._updateStreamProgress(false);
+            }
+        };
+        this._zoomHideTimer = setTimeout(() => check(false), 300);
+    }
+
+    /**
+     * 渐进式力导向精化：按规模自适应节流与迭代数。
+     * 实测 2 万点 10 轮 FA2 约 1.6s，大图改为每 2.4~4s 仅跑 1~2 轮，
+     * 配合新节点吸附已入图邻居质心渐进成簇，既保留 Neo4j 式聚簇观感又不卡主线程。
      */
     _queueForceRefine() {
         if (this._forceRefineTimer) return;
+        const n = this.overview && this.overview.graph ? this.overview.graph.order : 0;
+        const delay = n > 30000 ? 4000 : n > 10000 ? 2400 : 1200;
+        const iters = n > 30000 ? 2 : n > 10000 ? 3 : 20;
         this._forceRefineTimer = setTimeout(() => {
             this._forceRefineTimer = null;
             if (this.overview && !this.overview._fixedLayout && !this.overview._destroyed) {
-                this.overview.refineForce(20);
+                this.overview.refineForce(iters);
             }
-        }, 1200);
+        }, delay);
     }
 
     /**
@@ -1571,9 +1605,9 @@ class KnowledgeGraphDetail extends HTMLElement {
                     // 节点满额后免解析跳过剩余节点行（服务端行首恒为 {"type":"node"）
                     if (this._skipRestNodes && line.startsWith('{"type":"node"')) continue;
                     handle(JSON.parse(line));
-                    // 每解析 400 行让出主线程：首批 150 点一到就立刻渲染首屏，
-                    // 其余数万行在后台缓慢累积，不在打开瞬间把 UI 卡死
-                    if (++parsedInFrame >= 400) {
+                    // 每解析 1200 行让出主线程：减少 timer 让出次数，提升后端流消费吞吐，
+                    // 同时首批 150 点一到就立刻渲染首屏，不把 UI 卡死
+                    if (++parsedInFrame >= 1200) {
                         parsedInFrame = 0;
                         await new Promise(r => setTimeout(r, 0));
                     }
@@ -1695,8 +1729,12 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.applyViewMode();
             this.overview.resume();
             container.classList.add('ready');
-            // 首屏局部边已在渲染中：无需展示「正在加载」提示，大图余量在后台静默慢加载
-            if (this.overviewEdgeCount > 0) this._updateStreamProgress(false);
+            // 首屏局部边已在渲染中：无需展示「正在加载」提示，大图余量在后台静默慢加载；
+            // 但若缩放累计 loading 正激活，则交给统一生命周期等补充/刷新完成后淡出
+            if (this.overviewEdgeCount > 0) {
+                if (this._zoomLoading) this._scheduleZoomLoadingHide();
+                else this._updateStreamProgress(false);
+            }
 
             // 区分「后端返回截断」与「LOD 边密度/悬空边跳过」，避免误导性提示
             const totalNodes = Number(this.totalNodes || 0);
@@ -2610,7 +2648,10 @@ class KnowledgeGraphDetail extends HTMLElement {
         const el = this.shadowRoot && this.shadowRoot.querySelector('#overviewContainer');
         if (el) el.classList.remove('ready');
         clearTimeout(this._forceRefineTimer);
+        clearTimeout(this._zoomHideTimer);
         this._forceRefineTimer = null;
+        this._zoomHideTimer = null;
+        this._zoomLoading = false;
         if (this.overview) {
             try { this.overview.destroy(); } catch (e) { /* 忽略 */ }
             this.overview = null;
