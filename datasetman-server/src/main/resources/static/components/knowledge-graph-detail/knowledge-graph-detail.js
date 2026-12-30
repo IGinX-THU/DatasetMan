@@ -73,6 +73,8 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 流式数据增量灌入，用户缩小相机自然逐步看到更多节点，直到全貌。
      */
     static get OVERVIEW_INIT_NODES() { return 150; }
+    /** 全图总节点数 ≤ 该值时走渐进式力导向布局（Neo4j 式聚簇），更大才用固定圆盘规模导航 */
+    static get FORCE_LAYOUT_MAX_NODES() { return 20000; }
     /** 固定全局布局点距：按全图节点数推算圆盘半径，节点坐标由其 ID 哈希唯一决定 */
     static get FULL_LAYOUT_SPACING() { return 12; }
     // 缩小侧：以 T 为中心的滞回带（√1.5 ≈ 1.225 倍），保证触发后不会立刻反向回跳
@@ -1209,22 +1211,39 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
+     * 是否走力导向布局：SQL 查询结果恒定走；流式打开的全图按数据规模判断——
+     * 总节点数 ≤ FORCE_LAYOUT_MAX_NODES 时做渐进式力导向（Neo4j 式聚簇），
+     * 更大的图仍用固定圆盘做规模导航（数万点边到边重排代价过高）。
+     */
+    _forceLayoutMode() {
+        if (this._dataSource === 'query') return true;
+        if (this._dataSource !== 'stream') return false;
+        const total = Number(this.totalNodes) || 0;
+        return total > 0 && total <= KnowledgeGraphDetail.FORCE_LAYOUT_MAX_NODES;
+    }
+
+    /**
      * 初始渲染，两种布局：
-     * - SQL 查询结果（_dataSource='query'）：Neo4j Browser 式力导向——整份结果交给概览组件
-     *   做「邻域松弛 + ForceAtlas2」布局，相连节点聚成簇，相机 ratio=1 全图适配视野；
-     * - 全图流式打开：固定全图坐标（Vogel 圆盘）锚定中心 ~150 节点局部视野，
+     * - 力导向（SQL 查询结果 / 小规模全图）：结果交给概览组件做「邻域松弛 + ForceAtlas2」
+     *   布局，相连节点聚成簇，相机 ratio=1 全图适配视野；流式增量由 _queueForceRefine 精化；
+     * - 大规模全图流式：固定全图坐标（Vogel 圆盘）锚定中心 ~150 节点局部视野，
      *   之后缩小逐步拉远看全貌（绝不重排、绝不重置相机），作为大图的规模导航。
      */
     _renderInitialOverview() {
         if (!this.allNodes || !this.allNodes.length) return;
         this._applyDefaultCanvasSize(); // 先定画布高度，初始相机 ratio 才按最终画布尺寸计算
-        if (this._dataSource === 'query') {
+        if (this._forceLayoutMode()) {
             this._overviewSub = {
                 nodes: this.allNodes.slice(),
                 edges: (this.allEdges || []).slice()
             };
-            // 非固定布局：概览组件自行计算力导向坐标，Sigma 自动归一化后 ratio=1 即全图适配
-            this._overviewOpts = { fixedLayout: false };
+            // 非固定布局：概览组件自行计算力导向坐标，Sigma 自动归一化后 ratio=1 即全图适配；
+            // sizeHint/totalNodes：流式小图按最终规模定节点大小基准，图长大后不至于糊成一片
+            this._overviewOpts = {
+                fixedLayout: false,
+                sizeHint: this._dataSource === 'stream',
+                totalNodes: Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length)
+            };
             this._lastSettleRatio = null;
             this._appendedNodeKeys = new Set(this._overviewSub.nodes.map(n => String(n.id)));
             this._appendedEdgeKeys = new Set(this._overviewSub.edges.map(e =>
@@ -1288,21 +1307,26 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
-     * 缩放驱动的视口懒加载：只在用户滚轮缩放/平移停更后，把「当前视野内」尚未渲染的节点/边
-     * 增量灌入 Sigma 图；后台流已到但仍在视野外的数据绝不提前渲染，绝不一次铺满全图。
-     * 相机由用户掌控，新节点沿用固定全图坐标，既有节点位置终身不变。
+     * 缩放驱动的视口懒加载 + 流式增量追加：
+     * - 固定布局（大图规模导航）：只灌「当前视野内」的新节点/边，绝不提前渲染视野外数据；
+     * - 力导向（SQL 结果 / ≤2 万点小图）：不做视野过滤，新到节点/边全部灌入，
+     *   随后节流跑 FA2 精化，图随加载逐渐聚簇成形（Neo4j 式）。
      */
     _lazyAppendInView(rescanAll = false) {
         const ov = this.overview;
-        if (!ov || !ov._fixedLayout || !ov._viewBBox || this._switching) return;
+        if (!ov || this._switching) return;
+        const forceMode = !ov._fixedLayout;
+        // 概览还在异步分块建图时不能增量追加（与建图竞态），本跳先跳过、下个周期再补
+        if (ov._rendering) return;
+        if (!forceMode && (!ov._viewBBox)) return;
         const MAX_N = KnowledgeGraphDetail.FULL_STREAM_MAX_NODES;
         const MAX_E = KnowledgeGraphDetail.FULL_STREAM_MAX_EDGES;
-        const b = ov._viewBBox;
+        const b = forceMode ? null : ov._viewBBox;
         // 缩放方向（ratio 增大 = 拉远）：渲染上限提示只在「拉远」时给出，放大不提示
         const camRatio = ov.getCameraRatio ? ov.getCameraRatio() : (ov._camRatio || 1);
-        const zoomedOut = rescanAll && this._lastSettleRatio != null
+        const zoomedOut = !forceMode && rescanAll && this._lastSettleRatio != null
             && camRatio > this._lastSettleRatio * 1.02;
-        if (rescanAll) this._lastSettleRatio = camRatio;
+        if (rescanAll && !forceMode) this._lastSettleRatio = camRatio;
         const allNodes = this.allNodes || [];
         const allEdges = this.allEdges || [];
         const nodeKeys = this._appendedNodeKeys || new Set();
@@ -1314,6 +1338,11 @@ class KnowledgeGraphDetail extends HTMLElement {
             const raw = allNodes[i];
             const k = String(raw.id);
             if (nodeKeys.has(k)) continue;
+            if (forceMode) {
+                nodeKeys.add(k);
+                newNodes.push(raw);
+                continue;
+            }
             const n = this._globalPos(raw);
             if (n.x < b.minX || n.x > b.maxX || n.y < b.minY || n.y > b.maxY) continue;
             nodeKeys.add(k);
@@ -1339,7 +1368,7 @@ class KnowledgeGraphDetail extends HTMLElement {
         const nodeRemaining = totalForCap - nodeKeys.size;
         const edgeRemaining = Math.max(Number(this.totalEdges) || 0, allEdges.length) - edgeKeys.size;
         let capExposed = false;
-        if (rescanAll && (nodeRemaining > 0 || edgeRemaining > 0)
+        if (!forceMode && rescanAll && (nodeRemaining > 0 || edgeRemaining > 0)
             && (nodeKeys.size >= MAX_N || edgeKeys.size >= MAX_E)) {
             const R = this._fullLayoutRadius();
             const renderedRadius = R * Math.sqrt(Math.min(1, nodeKeys.size / totalForCap));
@@ -1371,11 +1400,22 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
             return;
         }
-        const added = ov.appendMore(newNodes, newEdges);
+        let added = { nodes: 0, edges: 0 };
+        try {
+            added = ov.appendMore(newNodes, newEdges, { force: forceMode });
+        } catch (err) {
+            // 单批灌入失败不能拖垮流式接收：回滚本批标记，下个周期按游标重扫
+            console.warn('[知识图谱] 增量灌入失败，跳过本批:', err && err.message);
+            for (const n of newNodes) nodeKeys.delete(String(n.id));
+            for (const e of newEdges) edgeKeys.delete(`${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`);
+            return;
+        }
         this.overviewNodeCount = Math.max(0, ov.graph.order - 4); // 减去 4 个隐藏锚点
         this.overviewEdgeCount = ov.graph.size;
         this.updateStats();
         this.syncEdgeLevelButton();
+        // 力导向模式：有新增就节流跑一轮 FA2 精化，让布局随流式加载逐渐聚簇收敛
+        if (forceMode && (added.nodes || added.edges)) this._queueForceRefine();
         // 缩放 loading 保持到增量落盘后短暂淡出；缩放触发的补充期间，
         // 后台流式每继续补到节点/边都顺延 900ms，直到一轮无新增（补完）才淡出
         if (rescanAll) {
@@ -1394,6 +1434,20 @@ class KnowledgeGraphDetail extends HTMLElement {
         console.log(`[知识图谱] 缩放懒加载：+${added.nodes} 节点 / +${added.edges} 边`
             + `（画布 ${this.overviewNodeCount} 节点 / ${this.overviewEdgeCount} 边，相机 ratio ${(ov.getCameraRatio ? ov.getCameraRatio() : 1).toFixed(4)}）`);
         if (capMessage) this.showMessage(capMessage);
+    }
+
+    /**
+     * 渐进式力导向精化（节流 1.2s）：流式加载期间每次增量灌入后排队跑一轮 FA2，
+     * 2 万点以内毫秒级开销；流结束/组件销毁后定时器自然失效。
+     */
+    _queueForceRefine() {
+        if (this._forceRefineTimer) return;
+        this._forceRefineTimer = setTimeout(() => {
+            this._forceRefineTimer = null;
+            if (this.overview && !this.overview._fixedLayout && !this.overview._destroyed) {
+                this.overview.refineForce(20);
+            }
+        }, 1200);
     }
 
     /**
@@ -2553,6 +2607,8 @@ class KnowledgeGraphDetail extends HTMLElement {
     destroyOverview() {
         const el = this.shadowRoot && this.shadowRoot.querySelector('#overviewContainer');
         if (el) el.classList.remove('ready');
+        clearTimeout(this._forceRefineTimer);
+        this._forceRefineTimer = null;
         if (this.overview) {
             try { this.overview.destroy(); } catch (e) { /* 忽略 */ }
             this.overview = null;

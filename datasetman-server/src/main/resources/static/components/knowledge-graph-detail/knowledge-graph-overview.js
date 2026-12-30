@@ -385,8 +385,10 @@ class KnowledgeGraphOverview {
     async render(nodes, edges, onProgress, opts = {}) {
         const fixed = !!opts.fixedLayout;   // 固定全局布局：节点坐标由宿主按全图一次性给定，永不重排
         this._fixedLayout = fixed;
-        const R = fixed ? opts.radius : (12 * Math.sqrt(nodes.length / Math.PI));
-        const sizeTotal = fixed && opts.totalNodes ? opts.totalNodes : nodes.length;
+        this._rendering = true;             // 构建期间禁止增量追加（appendMore 与分块建图有竞态）
+        const R = fixed ? opts.radius : (12 * Math.sqrt((opts.sizeHint && opts.totalNodes ? opts.totalNodes : nodes.length) / Math.PI));
+        // sizeHint：渐进式力导向的流式小图，节点大小按「最终总规模」算，而非当前已到的行数
+        const sizeTotal = (fixed || opts.sizeHint) && opts.totalNodes ? opts.totalNodes : nodes.length;
         const started = (typeof performance !== 'undefined' ? performance.now() : Date.now());
         this.destroy();
         // destroy() 在这里只作状态重置：随后整个 render 在飞，取消标志必须复位
@@ -672,6 +674,7 @@ class KnowledgeGraphOverview {
         this._initViewRatio = opts.viewRatio || 1;
 
         const elapsedMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
+        this._rendering = false;
         console.info(`[全图概览] Sigma/WebGL 就绪：${graph.order} 节点 / ${graph.size} 边` +
             (skippedEdges ? `（跳过悬空边 ${skippedEdges}）` : '') + `，耗时 ${elapsedMs}ms`);
 
@@ -1309,13 +1312,14 @@ class KnowledgeGraphOverview {
     }
 
     /**
-     * 固定全局布局下的增量追加：只把新到节点/边加进现有 Sigma 图，
-     * 绝不重建 WebGL 上下文、绝不重排坐标、绝不动相机。
-     * 用户缩放只改变视野，先前节点位置终身不变，模拟在一张完整全图上逐步拉远。
+     * 增量追加：固定布局下新节点用宿主给定的全图坐标（绝不重排）；
+     * force 模式（小图渐进式力导向）下新节点落在已入图邻居的质心附近，
+     * 随后由宿主节流调用 refineForce() 做 FA2 精化，图随加载逐渐「长大成形」。
      * @returns {{nodes:number, edges:number}} 本次新灌入数量
      */
-    appendMore(nodes, edges) {
-        if (!this._fixedLayout || !this.renderer || !this.graph || this._destroyed) {
+    appendMore(nodes, edges, opts = {}) {
+        const force = !!(opts && opts.force);
+        if ((!this._fixedLayout && !force) || !this.renderer || !this.graph || this._destroyed) {
             return { nodes: 0, edges: 0 };
         }
         const graph = this.graph;
@@ -1330,10 +1334,21 @@ class KnowledgeGraphOverview {
             const deg = (this.nodeIndex.get(id) || {}).degree || 0;
             const rawLabel = String(n.label == null ? id : n.label);
             const labelType = String(n.labelType || '未分类');
+            let gx = Number(n.x) || 0, gy = Number(n.y) || 0;
+            if (force) {
+                // 渐进式力导向：新节点先随机撒在圆盘内，紧随其后的 FA2 精化会把
+                // 相连节点拉到一起（此时节点尚未入图，不能查邻居质心）
+                const rr = (this._radius || 100) * Math.sqrt(Math.random()) * 0.9;
+                const th = Math.random() * 2 * Math.PI;
+                gx = rr * Math.cos(th);
+                gy = rr * Math.sin(th);
+            }
             graph.addNode(id, {
-                x: Number(n.x) || 0,
-                y: Number(n.y) || 0,
-                size: KnowledgeGraphOverview.fixedNodeSizeOf(deg, this._fixedNodeSizeInitRatio),
+                x: gx,
+                y: gy,
+                size: force
+                    ? KnowledgeGraphOverview.nodeSizeOf(deg, sizeTotal)
+                    : KnowledgeGraphOverview.fixedNodeSizeOf(deg, this._fixedNodeSizeInitRatio),
                 color: colorOf(labelType),
                 label: rawLabel.length > 16 ? rawLabel.slice(0, 15) + '…' : rawLabel,
                 zIndex: Math.min(100, deg)
@@ -1369,6 +1384,34 @@ class KnowledgeGraphOverview {
         return { nodes: addNodes, edges: addEdges };
     }
 
+    /**
+     * 渐进式力导向精化（仅非固定布局/force 模式）：对新追加的节点/边补跑少量 FA2 迭代
+     * 并刷新缓冲。小图（≤2 万点）每次开销毫秒级，宿主节流调用即可让布局随流式加载收敛。
+     * @returns {boolean} 是否实际执行
+     */
+    refineForce(iterations = 20) {
+        const FA2 = window.ForceAtlas2;
+        if (!FA2 || typeof FA2.assign !== 'function') return false;
+        if (!this.graph || this._destroyed || this._fixedLayout || !this.renderer) return false;
+        const nodeCount = this.graph.order;
+        const settings = {
+            barnesHutOptimize: nodeCount > 1500,
+            barnesHutTheta: 1.2,
+            gravity: 5,
+            scalingRatio: 2,
+            slowDown: 4,
+            edgeWeightInfluence: 0,
+            adjustSizes: false
+        };
+        try {
+            FA2.assign(this.graph, { iterations, settings });
+        } catch (e) {
+            return false;
+        }
+        this.renderer.refresh();
+        return true;
+    }
+
     /** 尺寸变化时 Sigma 自己监听 window.resize；这里补一次轻量重绘（不重建缓冲） */
     resume() {
         if (!this.renderer) return;
@@ -1380,6 +1423,7 @@ class KnowledgeGraphOverview {
     /** 释放 WebGL 上下文：避免反复进入/退出导致浏览器上下文数量耗尽 */
     destroy() {
         this._destroyed = true;
+        this._rendering = false;
         clearTimeout(this._resizeTimer);
         clearTimeout(this._lodTimer);
         clearTimeout(this._refreshTimer);
