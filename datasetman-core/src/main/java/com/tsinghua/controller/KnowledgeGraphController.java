@@ -175,7 +175,7 @@ public class KnowledgeGraphController {
         return Result.success(graphQueryService.query(request.getName(), request.getSql()));
     }
 
-    @ApiOperation("IGinX SQL 图查询-按结果规模自动分流（≤5 万非流式 JSON，>5 万 NDJSON 流式）")
+    @ApiOperation("IGinX SQL 图查询-按结果规模自动分流（≤2 万非流式 JSON，>2 万 NDJSON 流式）")
     @PostMapping("/query-graph-auto")
     @RequirePermission(Permission.READ)
     @OperationLog(value = "IGinX SQL 图查询-自动分流", type = OperationLog.OperationType.QUERY, recordResult = false)
@@ -199,7 +199,7 @@ public class KnowledgeGraphController {
         graphQueryService.queryStream(request.getName(), request.getSql(), resp.getWriter());
     }
 
-    @ApiOperation("全图加载-按规模自动分流（≤5 万节点非流式 JSON，>5 万 NDJSON 流式）")
+    @ApiOperation("全图加载-按规模自动分流（≤2 万节点非流式 JSON，>2 万 NDJSON 流式）")
     @PostMapping("/query-graph-full-auto")
     @RequirePermission(Permission.READ)
     @OperationLog(value = "全图加载-自动分流", type = OperationLog.OperationType.QUERY, recordResult = false)

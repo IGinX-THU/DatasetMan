@@ -74,7 +74,7 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     static get OVERVIEW_INIT_NODES() { return 150; }
     /** 全图总节点数 ≤ 该值时走渐进式力导向布局（Neo4j 式聚簇），更大才用固定圆盘规模导航 */
-    static get FORCE_LAYOUT_MAX_NODES() { return 50000; }
+    static get FORCE_LAYOUT_MAX_NODES() { return 20000; }
     /** 固定全局布局点距：按全图节点数推算圆盘半径，节点坐标由其 ID 哈希唯一决定 */
     static get FULL_LAYOUT_SPACING() { return 12; }
     // 缩小侧：以 T 为中心的滞回带（√1.5 ≈ 1.225 倍），保证触发后不会立刻反向回跳
@@ -1078,7 +1078,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             if (resolveFirst) { const f = resolveFirst; resolveFirst = null; f(); }
         };
         this._fullStreamFirstBatchResolve = firstBatchResolve;
-        // 打开详情的统一入口：服务端按图谱规模返回非流式 JSON（≤5万）或 NDJSON 流式（>5万）
+        // 打开详情的统一入口：服务端按图谱规模返回非流式 JSON（≤2万）或 NDJSON 流式（>2万）
         const controller = new AbortController();
         this._fullStreamAbort = controller;
 
@@ -1497,8 +1497,8 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
-     * 打开详情的自动分流加载：按响应 Content-Type 消费非流式 JSON（≤5 万节点）
-     * 或 NDJSON 流式（>5 万节点），两条路径最终落到同一份 allNodes/allEdges 与渲染逻辑。
+     * 打开详情的自动分流加载：按响应 Content-Type 消费非流式 JSON（≤2 万节点）
+     * 或 NDJSON 流式（>2 万节点），两条路径最终落到同一份 allNodes/allEdges 与渲染逻辑。
      */
     async loadFullGraphAuto(controller, streamId) {
         const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-full-auto');
@@ -2029,7 +2029,7 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
                 data = result.data;
             } else {
-                // 统一入口：后端按真实结果规模决定非流式 JSON（≤5万）或 NDJSON 流式（>5万）
+                // 统一入口：后端按真实结果规模决定非流式 JSON（≤2万）或 NDJSON 流式（>2万）
                 data = await this.queryGraphAuto(sql);
             }
             const wallMs = Math.round(performance.now() - t0);
@@ -2134,7 +2134,7 @@ class KnowledgeGraphDetail extends HTMLElement {
 
     /**
      * 按真实结果规模自动分流的图查询：服务端执行一次主查询，
-     * ≤5 万行返回非流式 JSON（含缓存与关联补齐），>5 万行返回 NDJSON 流式；
+     * ≤2 万行返回非流式 JSON（含缓存与关联补齐），>2 万行返回 NDJSON 流式；
      * 前端按 Content-Type 自适应解析，不看 SQL 有无 LIMIT。
      */
     async queryGraphAuto(sql) {
@@ -2887,7 +2887,7 @@ class KnowledgeGraphDetail extends HTMLElement {
 
             // 单画布：全图流首批 150 点到齐即取中心视野 ~150 点立刻渲染（不等节点表跑完）；
             // 之后增量灌入剩余节点/边，用户缩小相机在这张固定全图上逐步看全貌。
-            // 非流式全图（≤5万节点）返回后需一次性力导向建图，遮罩必须保持到渲染完成，
+            // 非流式全图（≤2万节点）返回后需一次性力导向建图，遮罩必须保持到渲染完成，
             // 期间由 enterOverview 的 onProgress 实时更新进度文案
             if (this._fullGraphTransport === 'json') {
                 this.showLoading('正在构建图谱布局...');

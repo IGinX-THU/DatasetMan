@@ -46,8 +46,8 @@ public class GraphQueryService {
     /** 单次查询返回的最大节点/边行数（防止一次拖垮内存，用于辅助补边/补节点等内部步骤） */
     private static final int MAX_RESULT_ROWS = 100000;
 
-    /** 流式阈值：与前端 FORCE_LAYOUT_MAX_NODES 对齐——≤5 万走非流式力导向，>5 万才逐行流式 */
-    private static final int STREAM_SCALE_THRESHOLD = 50000;
+    /** 流式阈值：与前端 FORCE_LAYOUT_MAX_NODES 对齐——≤2 万走非流式力导向，>2 万才逐行流式 */
+    private static final int STREAM_SCALE_THRESHOLD = 20000;
 
     /**
      * 自动补齐关联边时，IN 列表的分块大小。
@@ -200,9 +200,9 @@ public class GraphQueryService {
      * </pre></p>
      */
     /**
-     * 按真实结果规模自动分流（与前端 FORCE_LAYOUT_MAX_NODES=50000 严格一致）：
-     * 主查询只执行一次，≤5 万行返回非流式 JSON（含缓存与关联补齐，力导向渲染），
-     * >5 万行才切到 NDJSON 逐行流式（固定圆盘 + 视口懒加载）。不看 SQL 有无 LIMIT。
+     * 按真实结果规模自动分流（与前端 FORCE_LAYOUT_MAX_NODES=20000 严格一致）：
+     * 主查询只执行一次，≤2 万行返回非流式 JSON（含缓存与关联补齐，力导向渲染），
+     * >2 万行才切到 NDJSON 逐行流式（固定圆盘 + 视口懒加载）。不看 SQL 有无 LIMIT。
      */
     public void queryAuto(String name, String sql, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
         KnowledgeGraphEntity graph = knowledgeGraphService.queryByName(name);
@@ -277,7 +277,7 @@ public class GraphQueryService {
                 SessionExecuteSqlResult raw = iginxSession.executeSql(ensureSemicolon(safeSql));
                 records = ConvertUtil.getRecords(raw);
             }
-            // 与前端两种渲染模式对齐：小数据规模（≤5 万行）不做逐行流式，
+            // 与前端两种渲染模式对齐：小数据规模（≤2 万行）不做逐行流式，
             // 单次原子 bootstrap 返回全部节点/边 + 关联补齐，交给前端力导向渲染；
             // 只有大数据规模才逐行 flush 推送，配合固定圆盘 + 视口懒加载。
             if (records != null && records.size() <= STREAM_SCALE_THRESHOLD) {
@@ -450,9 +450,9 @@ public class GraphQueryService {
      * </pre></p>
      */
     /**
-     * 打开图谱详情的自动分流入口：按图谱总节点规模决定传输方式（与前端 FORCE_LAYOUT_MAX_NODES=50000 一致）——
-     * ≤5 万节点返回非流式 JSON（一次返回全量点边，前端力导向一次建图）；
-     * >5 万节点返回 NDJSON 流式（首屏 150 点引导 + 按 key 分块逐行推送，固定圆盘视口懒加载）。
+     * 打开图谱详情的自动分流入口：按图谱总节点规模决定传输方式（与前端 FORCE_LAYOUT_MAX_NODES=20000 一致）——
+     * ≤2 万节点返回非流式 JSON（一次返回全量点边，前端力导向一次建图）；
+     * >2 万节点返回 NDJSON 流式（首屏 150 点引导 + 按 key 分块逐行推送，固定圆盘视口懒加载）。
      */
     public void streamFullGraphAuto(String name, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
         long start = System.currentTimeMillis();
