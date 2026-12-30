@@ -1078,8 +1078,11 @@ class KnowledgeGraphDetail extends HTMLElement {
             if (resolveFirst) { const f = resolveFirst; resolveFirst = null; f(); }
         };
         this._fullStreamFirstBatchResolve = firstBatchResolve;
+        // 打开详情的统一入口：服务端按图谱规模返回非流式 JSON（≤5万）或 NDJSON 流式（>5万）
+        const controller = new AbortController();
+        this._fullStreamAbort = controller;
 
-        this.streamFullGraph().then(done => {
+        this.loadFullGraphAuto(controller, streamId).then(done => {
             if (this._fullStreamSeq !== streamId) return;
             this._fullStreamState = 'done';
             this._fullStreamFirstBatchResolve = null;
@@ -1494,6 +1497,62 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
+     * 打开详情的自动分流加载：按响应 Content-Type 消费非流式 JSON（≤5 万节点）
+     * 或 NDJSON 流式（>5 万节点），两条路径最终落到同一份 allNodes/allEdges 与渲染逻辑。
+     */
+    async loadFullGraphAuto(controller, streamId) {
+        const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-full-auto');
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: this.graphName }),
+            signal: controller.signal
+        });
+        if (this._fullStreamSeq !== streamId) return { totalNodes: 0, totalEdges: 0, canceled: true };
+        if (!res.ok) throw new Error('全图加载请求失败: HTTP ' + res.status);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/x-ndjson')) {
+            this._fullGraphTransport = 'ndjson';
+            // streamFullGraph 只接收一个参数：直接复用 auto 已建立的 Response，绝不二次请求
+            return await this.streamFullGraph(res);
+        }
+        this._fullGraphTransport = 'json';
+        const body = await res.json();
+        if (body.code !== 200 || !body.data) throw new Error(body.message || '全图加载失败');
+        const data = body.data;
+        if (this._fullStreamSeq !== streamId) return { totalNodes: 0, totalEdges: 0, canceled: true };
+        this._streamGraphInfo = data.graph || {};
+        this.totalNodes = Number(data.totalNodes) || (data.nodes || []).length;
+        this.totalEdges = Number(data.totalEdges) || (data.edges || []).length;
+        this.allNodes = data.nodes || [];
+        this.allEdges = data.edges || [];
+        const nodeById = new Map();
+        const adjacency = new Map();
+        for (const n of this.allNodes) nodeById.set(String(n.id), n);
+        for (const e of this.allEdges) {
+            const s = String(e.source), t = String(e.target);
+            if (!adjacency.has(s)) adjacency.set(s, []);
+            if (!adjacency.has(t)) adjacency.set(t, []);
+            adjacency.get(s).push(e);
+            adjacency.get(t).push(e);
+        }
+        this.nodeById = nodeById;
+        this.adjacency = adjacency;
+        this.loadedNodeCount = this.allNodes.length;
+        this.hasMore = false;
+        this._pendingItems = this.allNodes.length + this.allEdges.length;
+        if (this._fullStreamFirstBatchResolve) {
+            const r = this._fullStreamFirstBatchResolve;
+            this._fullStreamFirstBatchResolve = null;
+            r();
+        }
+        this.updateStats();
+        if (typeof this.renderLegend === 'function') this.renderLegend();
+        console.log(`[知识图谱] 非流式全图加载完成：${this.allNodes.length} 节点 / ${this.allEdges.length} 边 · ${data.elapsedMs}ms`);
+        return { totalNodes: this.totalNodes, totalEdges: this.totalEdges, elapsedMs: data.elapsedMs };
+    }
+
+    /**
      * 全图流与 SQL 查询结果共用的行摄取器：统一按 id / 边键去重，
      * 维护 allNodes / allEdges / nodeById / adjacency，保证两套流式 endpoint
      * 落地到同一份内存结构与同一套渲染逻辑。
@@ -1528,20 +1587,19 @@ class KnowledgeGraphDetail extends HTMLElement {
      * 全图流式接收（NDJSON）：节点表全量 → 边表全量，去重累积进内存并维护邻接索引。
      * @returns {Promise<{totalNodes:number,totalEdges:number,elapsedMs:number}>}
      */
-    async streamFullGraph() {
+    async streamFullGraph(existingRes = null) {
         const MAX_NODES = KnowledgeGraphDetail.FULL_STREAM_MAX_NODES;
         const MAX_EDGES = KnowledgeGraphDetail.FULL_STREAM_MAX_EDGES;
-        const controller = new AbortController();
-        this._fullStreamAbort = controller;
+        if (!existingRes) {
+            // 打开详情统一走 /query-graph-full-auto；若此处仍被无参调用说明存在旧调用路径，
+            // 阻断 fallback 请求，避免重复拉取全图数据（首屏 NDJSON 会被白白丢弃）。
+            console.warn('[知识图谱] 检测到 full-auto 路径下误触发 full-stream，已阻断', new Error().stack);
+            return { totalNodes: 0, totalEdges: 0, canceled: true };
+        }
+        const controller = this._fullStreamAbort || new AbortController();
         const streamId = this._fullStreamSeq;
         const stale = () => controller.signal.aborted || this._fullStreamSeq !== streamId;
-        const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-full-stream');
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: this.graphName }),
-            signal: controller.signal
-        });
+        const res = existingRes;
         if (stale()) return { totalNodes: 0, totalEdges: 0, canceled: true };
         if (!res.ok) throw new Error('全图流式请求失败: HTTP ' + res.status);
         if (!res.body) throw new Error('当前浏览器不支持流式响应（response.body 为空）');
@@ -1971,8 +2029,8 @@ class KnowledgeGraphDetail extends HTMLElement {
                 }
                 data = result.data;
             } else {
-                // 流式图查询：NDJSON 逐行推送（对齐 Neo4j Bolt），客户端持有全量结果
-                data = await this.streamGraphQuery(sql);
+                // 统一入口：后端按真实结果规模决定非流式 JSON（≤5万）或 NDJSON 流式（>5万）
+                data = await this.queryGraphAuto(sql);
             }
             const wallMs = Math.round(performance.now() - t0);
             const serverMs = Number(data.elapsedMs) || 0;
@@ -2075,13 +2133,35 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
+     * 按真实结果规模自动分流的图查询：服务端执行一次主查询，
+     * ≤5 万行返回非流式 JSON（含缓存与关联补齐），>5 万行返回 NDJSON 流式；
+     * 前端按 Content-Type 自适应解析，不看 SQL 有无 LIMIT。
+     */
+    async queryGraphAuto(sql) {
+        const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-auto');
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: this.graphName, sql })
+        });
+        if (!res.ok) throw new Error('图查询请求失败: HTTP ' + res.status);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/x-ndjson')) {
+            return await this.streamGraphQuery(sql, res);
+        }
+        const body = await res.json();
+        if (body.code !== 200 || !body.data) throw new Error(body.message || '图查询失败');
+        return body.data;
+    }
+
+    /**
      * 流式图查询（对齐 Neo4j Bolt 推送）：fetch reader 逐行接收 NDJSON，
      * 客户端持有全量结果（服务端不抽样、不截断，结果规模只由 SQL 决定）。
      * @returns {{nodes:Array, edges:Array, totalNodes:number, totalEdges:number, elapsedMs:number, scannedRows:number}}
      */
-    async streamGraphQuery(sql) {
+    async streamGraphQuery(sql, existingRes = null) {
         const url = window.AppConfig.getApiUrl('knowledgeGraph', 'query-graph-stream');
-        const res = await fetch(url, {
+        const res = existingRes || await fetch(url, {
             method: 'POST',
             headers: { ...window.AppConfig.getAuthHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: this.graphName, sql })
@@ -2113,7 +2193,10 @@ class KnowledgeGraphDetail extends HTMLElement {
                 buffer = buffer.slice(idx + 1);
                 if (!line) continue;
                 const row = JSON.parse(line);
-                if (row.type === 'node') {
+                if (row.type === 'bootstrap') {
+                    (row.nodes || []).forEach(ingestNode);
+                    (row.edges || []).forEach(ingestEdge);
+                } else if (row.type === 'node') {
                     ingestNode(row.data);
                 } else if (row.type === 'edge') {
                     ingestEdge(row.data);
@@ -2719,6 +2802,7 @@ class KnowledgeGraphDetail extends HTMLElement {
         this.render();
         this.initEventListeners();
         this.destroyGraph();
+        const showSeq = (this._showSeq = (this._showSeq || 0) + 1);
         // 单画布：始终使用 Sigma 统一画布，仅按节点数量缩放档位
         this.viewMode = 'overview';
         this.graphName = name;
@@ -2768,6 +2852,9 @@ class KnowledgeGraphDetail extends HTMLElement {
             // 首屏拿到 ~150 点立即渲染固定全图中心视野；后台流继续累积，增量灌入直至全图
             this._dataSource = 'stream';
             await this.startFullGraphStream(150);
+            // 切换面板/图谱会 destroyGraph() 并 abort 上一次请求；被取消的旧 show() 不得
+            // 继续用空数据渲染、弹「该图谱暂无节点数据」或覆盖新图谱的状态
+            if (showSeq !== this._showSeq) return;
             const data = {
                 nodes: this.allNodes || [],
                 edges: this.allEdges || [],
@@ -2799,9 +2886,19 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
 
             // 单画布：全图流首批 150 点到齐即取中心视野 ~150 点立刻渲染（不等节点表跑完）；
-            // 之后增量灌入剩余节点/边，用户缩小相机在这张固定全图上逐步看全貌
-            this._renderInitialOverview();
+            // 之后增量灌入剩余节点/边，用户缩小相机在这张固定全图上逐步看全貌。
+            // 非流式全图（≤5万节点）返回后需一次性力导向建图，遮罩必须保持到渲染完成，
+            // 期间由 enterOverview 的 onProgress 实时更新进度文案
+            if (this._fullGraphTransport === 'json') {
+                this.showLoading('正在构建图谱布局...');
+                await this._renderInitialOverview();
+                if (showSeq !== this._showSeq) return;
+                this.hideLoading();
+            } else {
+                this._renderInitialOverview();
+            }
         } catch (error) {
+            if (showSeq !== this._showSeq) return;
             console.error('加载知识图谱失败:', error);
             this.hideLoading();
             this.shadowRoot.querySelector('.detail-layout').innerHTML =
@@ -2818,10 +2915,12 @@ class KnowledgeGraphDetail extends HTMLElement {
 
     destroyGraph() {
         // 先递增世代号使旧流的所有回调失效，再 abort，避免旧流 finally 误放行新请求
+        this._showSeq = (this._showSeq || 0) + 1;
         this._fullStreamSeq = (this._fullStreamSeq || 0) + 1;
         this._fullStreamFirstBatchResolve = null;
         if (this._fullStreamAbort) { try { this._fullStreamAbort.abort(); } catch (e) { /* ignore */ } this._fullStreamAbort = null; }
         this._fullStreamState = null;
+        this._fullGraphTransport = null;
         this._pendingItems = 0;
         this._overviewSub = null;
         this._overviewOpts = null;

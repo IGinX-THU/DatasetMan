@@ -175,6 +175,14 @@ public class KnowledgeGraphController {
         return Result.success(graphQueryService.query(request.getName(), request.getSql()));
     }
 
+    @ApiOperation("IGinX SQL 图查询-按结果规模自动分流（≤5 万非流式 JSON，>5 万 NDJSON 流式）")
+    @PostMapping("/query-graph-auto")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "IGinX SQL 图查询-自动分流", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public void queryGraphAuto(@Validated @RequestBody GraphQueryRequest request, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        graphQueryService.queryAuto(request.getName(), request.getSql(), response);
+    }
+
     @ApiOperation("IGinX SQL 图查询-流式（NDJSON 逐行推送，对齐 Neo4j Bolt 流式体验，结果规模只由 SQL 决定）")
     @PostMapping("/query-graph-stream")
     @RequirePermission(Permission.READ)
@@ -189,6 +197,14 @@ public class KnowledgeGraphController {
         resp.getWriter().flush();
         resp.flushBuffer();
         graphQueryService.queryStream(request.getName(), request.getSql(), resp.getWriter());
+    }
+
+    @ApiOperation("全图加载-按规模自动分流（≤5 万节点非流式 JSON，>5 万 NDJSON 流式）")
+    @PostMapping("/query-graph-full-auto")
+    @RequirePermission(Permission.READ)
+    @OperationLog(value = "全图加载-自动分流", type = OperationLog.OperationType.QUERY, recordResult = false)
+    public void queryGraphFullAuto(@Validated @RequestBody GraphQueryRequest request, javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        graphQueryService.streamFullGraphAuto(request.getName(), response);
     }
 
     @ApiOperation("全图流式（NDJSON：节点表全量+边表全量，替代旧 /sample 分层抽样，无上限不抽样）")

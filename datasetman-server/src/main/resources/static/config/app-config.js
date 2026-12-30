@@ -185,6 +185,8 @@ window.AppConfig = {
             sample: '/api/knowledge-graph/sample',
             neighbors: '/api/knowledge-graph/neighbors',
             'query-graph': '/api/knowledge-graph/query-graph',
+            'query-graph-auto': '/api/knowledge-graph/query-graph-auto',
+            'query-graph-full-auto': '/api/knowledge-graph/query-graph-full-auto',
             'query-graph-stream': '/api/knowledge-graph/query-graph-stream',
             'query-graph-full-stream': '/api/knowledge-graph/query-graph-full-stream',
             'query-multi': '/api/knowledge-graph/query-multi',
