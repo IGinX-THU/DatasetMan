@@ -1282,7 +1282,7 @@ class KnowledgeGraphDetail extends HTMLElement {
             this._appendedEdgeKeys = new Set(edges.map(e => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`));
         }
         this.destroyOverview();
-        this.enterOverview({ skipEnsureData: true }).catch(err =>
+        return this.enterOverview({ skipEnsureData: true }).catch(err =>
             console.error('[知识图谱] 初始概览渲染失败:', err));
     }
 
@@ -1719,7 +1719,15 @@ class KnowledgeGraphDetail extends HTMLElement {
             }
 
             const result = await this.overview.render(sub.nodes, sub.edges,
-                (text) => console.log('[知识图谱]', text), this._overviewOpts);
+                (text) => {
+                    console.log('[知识图谱]', text);
+                    // 查询结果等异步建图期间同步刷新 loading 文案，不让遮罩停在「正在执行 IGinX 查询...」
+                    const overlay = this.shadowRoot && this.shadowRoot.querySelector('#loadingOverlay');
+                    const loadingText = this.shadowRoot && this.shadowRoot.querySelector('#loadingText');
+                    if (loadingText && overlay && !overlay.classList.contains('hidden')) {
+                        loadingText.textContent = text;
+                    }
+                }, this._overviewOpts);
             this.overviewNodeCount = result.nodes;
             this.overviewEdgeCount = result.edges;
             // 冻结概览「初始视图（ratio=1）」的节点直径。必须在 render 完成后取真实统计值，
@@ -2023,9 +2031,11 @@ class KnowledgeGraphDetail extends HTMLElement {
             this.updateStats();
             this.renderLegend();
 
-            // 单画布：查询结果同样按固定全局布局，从中心视野起步、缩小看全部结果
+            // 单画布：查询结果一次性力导向建图，await 到渲染完成后再关 loading，
+            // 期间由 enterOverview 的 onProgress 实时更新遮罩文案
             this.shadowRoot.querySelector('#queryTableWrap')?.classList.remove('open');
-            this._renderInitialOverview();
+            this.showLoading('正在构建查询结果布局...');
+            await this._renderInitialOverview();
             if (meta) {
                 meta.textContent = `${nodes.length} 点 / ${edges.length} 边 · 服务端 ${serverMs}ms · 往返 ${wallMs}ms${cacheTag}${sampledTag}`;
                 console.log('[知识图谱]', meta.textContent);
@@ -2066,6 +2076,7 @@ class KnowledgeGraphDetail extends HTMLElement {
         const edgeByKey = new Map();
         let done = null;
         let buffer = '';
+        let lastProgressAt = 0;
         for (;;) {
             const { done: rdDone, value } = await reader.read();
             if (rdDone) break;
@@ -2086,6 +2097,15 @@ class KnowledgeGraphDetail extends HTMLElement {
                     throw new Error(row.message || '流式查询失败');
                 }
                 // meta 行仅含结果类型，前端无需单独处理
+                const now = Date.now();
+                if (now - lastProgressAt > 300) {
+                    lastProgressAt = now;
+                    const overlay = this.shadowRoot && this.shadowRoot.querySelector('#loadingOverlay');
+                    const loadingText = this.shadowRoot && this.shadowRoot.querySelector('#loadingText');
+                    if (loadingText && overlay && !overlay.classList.contains('hidden')) {
+                        loadingText.textContent = `正在接收查询结果... ${nodeById.size.toLocaleString('zh-CN')} 节点 / ${edgeByKey.size.toLocaleString('zh-CN')} 边`;
+                    }
+                }
             }
         }
         const nodes = Array.from(nodeById.values());
