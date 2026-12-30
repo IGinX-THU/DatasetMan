@@ -1219,26 +1219,33 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
-     * 是否走力导向布局：SQL 查询结果恒定走；流式打开的全图按数据规模判断——
+     * 是否走力导向布局：全图流式与 SQL 查询结果共用同一套规模判断——
      * 总节点数 ≤ FORCE_LAYOUT_MAX_NODES 时做渐进式力导向（Neo4j 式聚簇），
-     * 更大的图仍用固定圆盘做规模导航（数万点边到边重排代价过高）。
+     * 更大的图统一用固定圆盘 + 视口懒加载做规模导航（数万点边到边重排代价过高）。
      */
     _forceLayoutMode() {
-        if (this._dataSource === 'query') return true;
-        if (this._dataSource !== 'stream') return false;
+        if (this._dataSource !== 'stream' && this._dataSource !== 'query') return false;
         const total = Number(this.totalNodes) || 0;
         return total > 0 && total <= KnowledgeGraphDetail.FORCE_LAYOUT_MAX_NODES;
     }
 
     /**
-     * 初始渲染，两种布局：
-     * - 力导向（SQL 查询结果 / 小规模全图）：结果交给概览组件做「邻域松弛 + ForceAtlas2」
-     *   布局，相连节点聚成簇，相机 ratio=1 全图适配视野；流式增量由 _queueForceRefine 精化；
-     * - 大规模全图流式：固定全图坐标（Vogel 圆盘）锚定中心 ~150 节点局部视野，
-     *   之后缩小逐步拉远看全貌（绝不重排、绝不重置相机），作为大图的规模导航。
+     * 初始渲染，两种布局（全图流式与 SQL 查询结果完全共用）：
+     * - ≤ FORCE_LAYOUT_MAX_NODES：力导向（邻域松弛 + ForceAtlas2），相连节点聚成簇，
+     *   相机 ratio=1 全图适配视野；流式增量由 _queueForceRefine 精化；
+     * - > FORCE_LAYOUT_MAX_NODES：固定全图坐标（Vogel 圆盘）锚定中心 ~150 节点局部视野，
+     *   之后缩小逐步拉远看全貌（绝不重排、绝不重置相机），增量由 _lazyAppendInView 按视口灌入。
      */
     _renderInitialOverview() {
         if (!this.allNodes || !this.allNodes.length) return;
+        // 切换数据源（打开图谱 / 运行 SQL）时重置固定坐标与增量游标，
+        // 保证查询结果与全图流式走同一套坐标分配与视口懒加载逻辑
+        this._posById = null;
+        this._posSeq = 0;
+        this._lazyNodeCursor = 0;
+        this._lazyEdgeCursor = 0;
+        this._lastAppendAt = 0;
+        this._capToastShown = false;
         this._applyDefaultCanvasSize(); // 先定画布高度，初始相机 ratio 才按最终画布尺寸计算
         if (this._forceLayoutMode()) {
             this._overviewSub = {
@@ -1487,6 +1494,37 @@ class KnowledgeGraphDetail extends HTMLElement {
     }
 
     /**
+     * 全图流与 SQL 查询结果共用的行摄取器：统一按 id / 边键去重，
+     * 维护 allNodes / allEdges / nodeById / adjacency，保证两套流式 endpoint
+     * 落地到同一份内存结构与同一套渲染逻辑。
+     */
+    _createGraphIngest(nodeById, edgeSeen, maxNodes = Infinity) {
+        const adjacency = this.adjacency || (this.adjacency = new Map());
+        const edgeKey = (e) => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`;
+        const ingestNode = (data) => {
+            if (nodeById.size >= maxNodes) return false; // 节点满额：跳过剩余节点行，边继续接收
+            const k = String(data.id);
+            if (nodeById.has(k)) return false;
+            nodeById.set(k, data);
+            (this.allNodes = this.allNodes || []).push(data);
+            this._pendingItems = (this._pendingItems || 0) + 1;
+            return true;
+        };
+        const ingestEdge = (data) => {
+            const k = edgeKey(data);
+            if (edgeSeen.has(k)) return false;
+            edgeSeen.add(k);
+            (this.allEdges = this.allEdges || []).push(data);
+            const src = String(data.source), dst = String(data.target);
+            if (adjacency.has(src)) adjacency.get(src).push(data); else adjacency.set(src, [data]);
+            if (adjacency.has(dst)) adjacency.get(dst).push(data); else adjacency.set(dst, [data]);
+            this._pendingItems = (this._pendingItems || 0) + 1;
+            return true;
+        };
+        return { edgeKey, ingestNode, ingestEdge };
+    }
+
+    /**
      * 全图流式接收（NDJSON）：节点表全量 → 边表全量，去重累积进内存并维护邻接索引。
      * @returns {Promise<{totalNodes:number,totalEdges:number,elapsedMs:number}>}
      */
@@ -1509,35 +1547,13 @@ class KnowledgeGraphDetail extends HTMLElement {
         if (!res.body) throw new Error('当前浏览器不支持流式响应（response.body 为空）');
 
         const nodeById = this.nodeById || new Map();
-        const adjacency = this.adjacency || new Map();
-        const edgeKey = (e) => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`;
-        const edgeSeen = new Set((this.allEdges || []).map(edgeKey));
+        const edgeSeen = new Set();
         this.nodeById = nodeById;
-        this.adjacency = adjacency;
+        const { edgeKey, ingestNode, ingestEdge } = this._createGraphIngest(nodeById, edgeSeen, MAX_NODES);
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let buffer = '', done = null, metaTotals = null;
-        const ingestNode = (data) => {
-            if (nodeById.size >= MAX_NODES) return; // 节点满额：跳过剩余节点行，边继续接收
-            const k = String(data.id);
-            if (!nodeById.has(k)) {
-                nodeById.set(k, data);
-                (this.allNodes = this.allNodes || []).push(data);
-                this._pendingItems = (this._pendingItems || 0) + 1;
-            }
-        };
-        const ingestEdge = (data) => {
-            const k = edgeKey(data);
-            if (!edgeSeen.has(k)) {
-                edgeSeen.add(k);
-                (this.allEdges = this.allEdges || []).push(data);
-                const src = String(data.source), dst = String(data.target);
-                if (adjacency.has(src)) adjacency.get(src).push(data); else adjacency.set(src, [data]);
-                if (adjacency.has(dst)) adjacency.get(dst).push(data); else adjacency.set(dst, [data]);
-                this._pendingItems = (this._pendingItems || 0) + 1;
-            }
-        };
         const handle = (row) => {
             if (stale()) return; // 旧流残留缓冲行绝不能污染新请求的数据与状态
             if (row.type === 'meta') {
@@ -2013,19 +2029,25 @@ class KnowledgeGraphDetail extends HTMLElement {
                 return;
             }
 
-            // 查询结果替换当前内存数据，然后用 Sigma 全图概览渲染（2 万+ 点边一次渲染）
+            // 查询结果替换当前内存数据，之后与全图流式共用 _renderInitialOverview 的规模切换渲染
             this.allNodes = nodes;
             this.allEdges = edges;
             this._dataSource = 'query';
-            this.nodeById = new Map(nodes.map(n => [String(n.id), n]));
-            this.adjacency = new Map();
-            edges.forEach(e => {
-                const s = String(e.source), t = String(e.target);
-                if (!this.adjacency.has(s)) this.adjacency.set(s, []);
-                if (!this.adjacency.has(t)) this.adjacency.set(t, []);
-                this.adjacency.get(s).push(e);
-                this.adjacency.get(t).push(e);
-            });
+            clearTimeout(this._zoomHideTimer);
+            this._zoomHideTimer = null;
+            this._zoomLoading = false;
+            // 流式查询结果已由 _createGraphIngest 维护 nodeById/adjacency；仅非流式响应需补建
+            if (data.nodes !== this.allNodes) {
+                this.nodeById = new Map(nodes.map(n => [String(n.id), n]));
+                this.adjacency = new Map();
+                edges.forEach(e => {
+                    const s = String(e.source), t = String(e.target);
+                    if (!this.adjacency.has(s)) this.adjacency.set(s, []);
+                    if (!this.adjacency.has(t)) this.adjacency.set(t, []);
+                    this.adjacency.get(s).push(e);
+                    this.adjacency.get(t).push(e);
+                });
+            }
             this.totalNodes = nodes.length;
             this.totalEdges = edges.length;
             this.updateStats();
@@ -2072,8 +2094,12 @@ class KnowledgeGraphDetail extends HTMLElement {
         }
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
-        const nodeById = new Map();
-        const edgeByKey = new Map();
+        // 与全图流式共用同一套摄取器与内存结构（allNodes/allEdges/nodeById/adjacency）
+        this.nodeById = new Map();
+        this.adjacency = new Map();
+        this.allNodes = [];
+        this.allEdges = [];
+        const { ingestNode, ingestEdge } = this._createGraphIngest(this.nodeById, new Set());
         let done = null;
         let buffer = '';
         let lastProgressAt = 0;
@@ -2088,9 +2114,9 @@ class KnowledgeGraphDetail extends HTMLElement {
                 if (!line) continue;
                 const row = JSON.parse(line);
                 if (row.type === 'node') {
-                    nodeById.set(String(row.data.id), row.data);
+                    ingestNode(row.data);
                 } else if (row.type === 'edge') {
-                    edgeByKey.set(row.data.source + '\u0000' + row.data.target + '\u0000' + (row.data.label || ''), row.data);
+                    ingestEdge(row.data);
                 } else if (row.type === 'done') {
                     done = row;
                 } else if (row.type === 'error') {
@@ -2103,13 +2129,13 @@ class KnowledgeGraphDetail extends HTMLElement {
                     const overlay = this.shadowRoot && this.shadowRoot.querySelector('#loadingOverlay');
                     const loadingText = this.shadowRoot && this.shadowRoot.querySelector('#loadingText');
                     if (loadingText && overlay && !overlay.classList.contains('hidden')) {
-                        loadingText.textContent = `正在接收查询结果... ${nodeById.size.toLocaleString('zh-CN')} 节点 / ${edgeByKey.size.toLocaleString('zh-CN')} 边`;
+                        loadingText.textContent = `正在接收查询结果... ${this.allNodes.length.toLocaleString('zh-CN')} 节点 / ${this.allEdges.length.toLocaleString('zh-CN')} 边`;
                     }
                 }
             }
         }
-        const nodes = Array.from(nodeById.values());
-        const edges = Array.from(edgeByKey.values());
+        const nodes = this.allNodes;
+        const edges = this.allEdges;
         console.log(`[知识图谱] 流式接收完成: ${nodes.length} 点 / ${edges.length} 边`
             + (done ? `（服务端 ${done.elapsedMs}ms，扫描 ${done.scannedRows} 行）` : '（流异常终止）'));
         return {
