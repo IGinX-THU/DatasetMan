@@ -62,11 +62,11 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     static get NODE_BASE_PX() { return 22; }   // G6 defaultNode.size
 
-    /** 全图流式的浏览器渲染上限（达到即主动断流防 OOM；与 Sigma 实测 5w 节点 / 20w 边档位对齐） */
-    static get FULL_STREAM_MAX_NODES() { return 50000; }
-    static get FULL_STREAM_MAX_EDGES() { return 200000; }
+    /** 全图流式的浏览器渲染上限（达到即主动断流防 OOM；实测 20w 节点 / 100w 边档位可稳定运行） */
+    static get FULL_STREAM_MAX_NODES() { return 200000; }
+    static get FULL_STREAM_MAX_EDGES() { return 1000000; }
     /** 全图流式的内存加载上限（只约束边；节点超档位后跳过剩余节点行但边必须收全，否则概览没有连线） */
-    static get FULL_STREAM_LOAD_EDGES() { return 500000; }
+    static get FULL_STREAM_LOAD_EDGES() { return 1000000; }
     /**
      * 固定全局布局的渐进拉远（模拟在一张完整全图上从局部缩小看全貌）：
      * 每个节点按 ID 哈希落在全图固定坐标，初始相机只框住中心 ~OVERVIEW_INIT_NODES 个节点，
@@ -74,7 +74,7 @@ class KnowledgeGraphDetail extends HTMLElement {
      */
     static get OVERVIEW_INIT_NODES() { return 150; }
     /** 全图总节点数 ≤ 该值时走渐进式力导向布局（Neo4j 式聚簇），更大才用固定圆盘规模导航 */
-    static get FORCE_LAYOUT_MAX_NODES() { return 20000; }
+    static get FORCE_LAYOUT_MAX_NODES() { return 50000; }
     /** 固定全局布局点距：按全图节点数推算圆盘半径，节点坐标由其 ID 哈希唯一决定 */
     static get FULL_LAYOUT_SPACING() { return 12; }
     // 缩小侧：以 T 为中心的滞回带（√1.5 ≈ 1.225 倍），保证触发后不会立刻反向回跳
@@ -1388,7 +1388,9 @@ class KnowledgeGraphDetail extends HTMLElement {
         // 缩放 loading 只在真有内容要补充（或有上限提示）时出现，放大到已加载区域不闪 loading
         if (rescanAll && (newNodes.length || newEdges.length || capMessage)) {
             clearTimeout(this._zoomHideTimer);
-            this._updateStreamProgress(true, '正在累计关系并补充当前视野...');
+            this._updateStreamProgress(true, forceMode
+                ? '正在累计关系并优化布局...'
+                : '正在累计关系并补充当前视野...');
         }
         if (!newNodes.length && !newEdges.length) {
             if (capMessage) this.showMessage(capMessage);

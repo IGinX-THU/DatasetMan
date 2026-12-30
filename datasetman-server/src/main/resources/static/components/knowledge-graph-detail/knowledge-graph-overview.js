@@ -156,7 +156,7 @@ class KnowledgeGraphOverview {
     /** 概览节点半径 size：布局写图与宿主「构建前估算」共用同一公式，保证阈值不失真 */
     static nodeSizeOf(deg, nodeCount) {
         const sizeScale = Math.min(1, Math.sqrt(3500 / Math.max(1, nodeCount)));
-        return Math.max(0.9, Math.min(14, (3.4 + 2.4 * Math.log10(1 + deg)) * sizeScale));
+        return Math.max(1.2, Math.min(14, (3.4 + 2.4 * Math.log10(1 + deg)) * sizeScale));
     }
 
     /**
@@ -1083,30 +1083,14 @@ class KnowledgeGraphOverview {
     }
 
     /**
-     * 节点 LOD：档位 idx 只显示度数排名前 NODE_LOD_KEEP[idx] 的节点（hub 骨架）。
-     * 仅在档位变化或 force 时重建隐藏集（O(N)），返回「是否发生了变化」。
+     * 节点 LOD：两种模式都不再隐藏低度数节点——
+     * 固定全局布局靠相机自然裁剪，渐进式力导向已按总规模缩小节点尺寸；
+     * 若拉远时隐藏低度数节点，5 万点图一缩小就只剩零星 hub、观感如同白屏。
      */
     _applyNodeLod(idx, force) {
-        if (!this._degreeThresholds) return false;
-        if (!force && idx === this._nodeLodLevel) return false;
         this._nodeLodLevel = idx;
-        const hidden = new Set();
-        // 固定全局布局不做骨架 LOD：视野内节点由相机自然裁剪，远景必须看到全部节点才叫全貌
-        if (this._fixedLayout) {
-            this._lodHiddenNodes = new Set();
-            return false;
-        }
-        // 节点骨架 LOD 只在超大子集启用（见 NODE_LOD_MIN_NODES 注释）
-        if (this.graph && this.graph.order > KnowledgeGraphOverview.NODE_LOD_MIN_NODES) {
-            const threshold = this._degreeThresholds[idx];
-            if (threshold > 0) {
-                this.nodeIndex.forEach((meta, id) => {
-                    if ((meta.degree || 0) < threshold) hidden.add(id);
-                });
-            }
-        }
-        this._lodHiddenNodes = hidden;
-        return true;
+        this._lodHiddenNodes = new Set();
+        return false;
     }
 
     _applyLod(force) {
@@ -1394,6 +1378,8 @@ class KnowledgeGraphOverview {
         if (!FA2 || typeof FA2.assign !== 'function') return false;
         if (!this.graph || this._destroyed || this._fixedLayout || !this.renderer) return false;
         const nodeCount = this.graph.order;
+        // 迭代数随规模自适应：5 万点每轮 FA2 + refresh 开销明显，节流周期内跑太多轮会掉帧
+        const iters = Math.min(iterations, nodeCount > 30000 ? 12 : 20);
         const settings = {
             barnesHutOptimize: nodeCount > 1500,
             barnesHutTheta: 1.2,
@@ -1404,7 +1390,7 @@ class KnowledgeGraphOverview {
             adjustSizes: false
         };
         try {
-            FA2.assign(this.graph, { iterations, settings });
+            FA2.assign(this.graph, { iterations: iters, settings });
         } catch (e) {
             return false;
         }
