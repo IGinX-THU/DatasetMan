@@ -1199,44 +1199,61 @@ class KnowledgeGraphDetail extends HTMLElement {
      * Sigma ratio=1 视口约 (2R*1.4)²·W·H/min²，故视野内节点数 ≈ 2.5·n·(W·H/min²)·ratio²。
      * 令其等于 OVERVIEW_INIT_NODES，即可稳定首屏只看到约 150 个节点的局部视野。
      */
-    _initialViewRatio() {
+    _initialViewRatio(visibleNodes) {
         const n = Math.max(Number(this.totalNodes) || 0, 1);
         const { w, h, min } = this._overviewCanvasSize();
         const visibleFactor = 2.495 * (w * h / (min * min));
+        const visible = visibleNodes || KnowledgeGraphDetail.OVERVIEW_INIT_NODES;
         return Math.max(0.0005, Math.min(1,
-            Math.sqrt(KnowledgeGraphDetail.OVERVIEW_INIT_NODES / (visibleFactor * n))));
+            Math.sqrt(visible / (visibleFactor * n))));
     }
 
     /**
-     * 初始渲染：在全图固定坐标中锚定一个种子节点，取它周围 ~150 个节点作为首屏局部视野，
-     * 相机拉近到这一小块；之后用户缩小即在这张固定全图上逐步拉远看全貌（绝不重排、绝不重置相机）。
+     * 初始渲染，两种布局：
+     * - SQL 查询结果（_dataSource='query'）：Neo4j Browser 式力导向——整份结果交给概览组件
+     *   做「邻域松弛 + ForceAtlas2」布局，相连节点聚成簇，相机 ratio=1 全图适配视野；
+     * - 全图流式打开：固定全图坐标（Vogel 圆盘）锚定中心 ~150 节点局部视野，
+     *   之后缩小逐步拉远看全貌（绝不重排、绝不重置相机），作为大图的规模导航。
      */
     _renderInitialOverview() {
         if (!this.allNodes || !this.allNodes.length) return;
         this._applyDefaultCanvasSize(); // 先定画布高度，初始相机 ratio 才按最终画布尺寸计算
-        const R = this._fullLayoutRadius();
-        const ratio = this._initialViewRatio();
-        // 秒开原则：只处理首批 OVERVIEW_INIT_NODES 条！后台已到达的数万条节点
-        // 留待流式/缩放懒加载，绝不在打开瞬间一次性算坐标并排序全量数据。
-        const cap = Math.min(KnowledgeGraphDetail.OVERVIEW_INIT_NODES, this.allNodes.length);
-        const nodes = this.allNodes.slice(0, cap).map(raw => this._globalPos(raw));
-        const inView = new Set(nodes.map(n => String(n.id)));
-        const edges = (this.allEdges || []).filter(e =>
-            inView.has(String(e.source)) && inView.has(String(e.target)));
-        this._overviewSub = { nodes, edges };
-        let cx = 0, cy = 0;
-        for (const n of nodes) { cx += n.x; cy += n.y; }
-        if (nodes.length) { cx /= nodes.length; cy /= nodes.length; }
-        this._overviewOpts = {
-            fixedLayout: true,
-            radius: R,
-            viewRatio: ratio,
-            viewCenter: { x: cx, y: cy },
-            totalNodes: Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length)
-        };
-        this._lastSettleRatio = ratio; // 首次拉远即可判定缩放方向（渲染上限提示用）
-        this._appendedNodeKeys = new Set(nodes.map(n => String(n.id)));
-        this._appendedEdgeKeys = new Set(edges.map(e => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`));
+        if (this._dataSource === 'query') {
+            this._overviewSub = {
+                nodes: this.allNodes.slice(),
+                edges: (this.allEdges || []).slice()
+            };
+            // 非固定布局：概览组件自行计算力导向坐标，Sigma 自动归一化后 ratio=1 即全图适配
+            this._overviewOpts = { fixedLayout: false };
+            this._lastSettleRatio = null;
+            this._appendedNodeKeys = new Set(this._overviewSub.nodes.map(n => String(n.id)));
+            this._appendedEdgeKeys = new Set(this._overviewSub.edges.map(e =>
+                `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`));
+        } else {
+            const R = this._fullLayoutRadius();
+            const ratio = this._initialViewRatio();
+            // 秒开原则：只处理首批 OVERVIEW_INIT_NODES 条！后台已到达的数万条节点
+            // 留待流式/缩放懒加载，绝不在打开瞬间一次性算坐标并排序全量数据。
+            const cap = Math.min(KnowledgeGraphDetail.OVERVIEW_INIT_NODES, this.allNodes.length);
+            const nodes = this.allNodes.slice(0, cap).map(raw => this._globalPos(raw));
+            const inView = new Set(nodes.map(n => String(n.id)));
+            const edges = (this.allEdges || []).filter(e =>
+                inView.has(String(e.source)) && inView.has(String(e.target)));
+            this._overviewSub = { nodes, edges };
+            let cx = 0, cy = 0;
+            for (const n of nodes) { cx += n.x; cy += n.y; }
+            if (nodes.length) { cx /= nodes.length; cy /= nodes.length; }
+            this._overviewOpts = {
+                fixedLayout: true,
+                radius: R,
+                viewRatio: ratio,
+                viewCenter: { x: cx, y: cy },
+                totalNodes: Math.max(Number(this.totalNodes) || 0, (this.allNodes || []).length)
+            };
+            this._lastSettleRatio = ratio; // 首次拉远即可判定缩放方向（渲染上限提示用）
+            this._appendedNodeKeys = new Set(nodes.map(n => String(n.id)));
+            this._appendedEdgeKeys = new Set(edges.map(e => `${e.source}\u0000${e.target}\u0000${e.type || e.label || ''}`));
+        }
         this.destroyOverview();
         this.enterOverview({ skipEnsureData: true }).catch(err =>
             console.error('[知识图谱] 初始概览渲染失败:', err));
