@@ -1,6 +1,6 @@
 /**
  * SQL 快捷查询
- * 左侧边栏 SQL 搜索框：输入 SQL（Enter / Ctrl+Enter 或点击搜索按钮）运行查询，
+ * 左侧边栏 SQL 搜索框：输入 SQL（Ctrl+Enter 或点击搜索按钮）运行查询，
  * 结果不使用独立面板，而是交给“数据视图”下拉当前选择的视图组件展示：
  *   time_series    -> data-visualization（时序图表）
  *   relational     -> database-table（关系表格）
@@ -225,9 +225,9 @@
 
         if (btn) btn.addEventListener('click', executeSQL);
         if (input) {
-            // 单行搜索框：Enter / Ctrl+Enter 均可运行
+            // Ctrl+Enter 执行；普通回车保留换行
             input.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     executeSQL();
                 }

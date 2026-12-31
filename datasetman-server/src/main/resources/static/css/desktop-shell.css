@@ -1375,11 +1375,17 @@ html.dark-mode .ribbon-sql-textarea:focus {
 .sql-search-input {
     flex: 1 1 auto;
     min-width: 0;
+    width: auto;
     height: 26px;
+    min-height: 26px;
+    max-height: 220px;
+    resize: vertical;
+    overflow-y: auto;
     padding: 3px 7px;
     border: 1px solid #c9d6e8;
     border-radius: 4px;
     font-size: 12px;
+    line-height: 1.45;
     font-family: Consolas, Monaco, 'Courier New', monospace;
     background: #fff;
     color: #25314a;
