@@ -613,6 +613,12 @@ public class KnowledgeGraphService {
         try (BufferedReader reader = Files.newBufferedReader(src, StandardCharsets.UTF_8);
              BufferedWriter writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
             String line;
+            // 表头行原样保留：列名不能参与空值/类型归一化，否则会把 MIXED 列的表头
+            // 误当成“非数字值”改写成默认值，导致 IGinX 导入后列名丢失（如 plm_id_ 变成 0）。
+            if ((line = reader.readLine()) != null) {
+                writer.write(line);
+                writer.write('\n');
+            }
             while ((line = reader.readLine()) != null) {
                 writer.write(normalizeCsvLine(line, ck));
                 writer.write('\n');
@@ -778,13 +784,11 @@ public class KnowledgeGraphService {
     private void appendNormalizedField(StringBuilder out, ColumnKinds ck, int col, String value) {
         String v = value.trim();
         byte kind = col < ck.kinds.size() ? ck.kinds.get(col) : COL_UNKNOWN;
-        byte firstKind = col < ck.firstKinds.size() ? ck.firstKinds.get(col) : COL_UNKNOWN;
         if (v.isEmpty() || "null".equalsIgnoreCase(v)) {
             out.append(fillFor(kind));
-        } else if (kind == COL_MIXED && firstKind == COL_NUM && !isNumeric(v)) {
-            // IGinX 按首值把该列推断成数字，混入的非数字值会 parseLong 失败，替换为 0 占位
-            out.append('0');
         } else {
+            // 混合列（如 plm_id_ 同时有数字与 PREV-00 文本）原样保留：
+            // 非数字值替换为 0 会破坏真实数据；空值填充的空串已使 IGinX 将该列推断为 BINARY。
             out.append(value);
         }
     }

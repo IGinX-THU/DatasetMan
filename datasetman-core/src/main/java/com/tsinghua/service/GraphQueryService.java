@@ -163,26 +163,29 @@ public class GraphQueryService {
         String nodePath = graph.getNodePath();
         String edgePath = graph.getEdgePath();
 
-        // 按返回列名判定命中节点还是边
-        boolean isNodeResult = looksLikeNodeResult(records, nodePath, nodeMeta);
-        boolean isEdgeResult = !isNodeResult && looksLikeEdgeResult(records, edgePath, edgeMeta);
-        if (!isNodeResult && !isEdgeResult) {
-            throw new IllegalArgumentException("无法识别查询结果：列名既不匹配节点表也不匹配关系表，"
-                    + "请 SELECT * FROM " + nodePath + " 或 " + edgePath);
+        // 按返回列名判定命中节点还是边（兼容单表与 CTE/多表投影别名）
+        ResultShape shape = records.isEmpty() ? null : resolveShape(records.get(0), nodeMeta, edgeMeta);
+        if (shape == null && !records.isEmpty()) {
+            throw new IllegalArgumentException("无法识别查询结果：结果列既不含节点 id/label，"
+                    + "也不含边 source/target 端点列；如需查看原始行列请切换表格模式");
         }
+        boolean isNodeResult = shape == null || shape.node;
 
         List<Map<String, Object>> nodes = new ArrayList<>();
         List<Map<String, Object>> edges = new ArrayList<>();
 
         if (isNodeResult) {
             // 命中的节点 → 组装节点，再按端点回查关联边（辅助步骤，内部上限）
+            boolean standardNode = shape == null || sameColumn(shape.idColumn, nodeMeta.idColumn);
             Set<String> nodeIds = new LinkedHashSet<>();
             for (Map<String, Object> record : records) {
-                String id = cellValue(record, nodePath, nodeMeta.idColumn);
+                String id = standardNode ? cellValue(record, nodePath, nodeMeta.idColumn)
+                        : shapeValue(record, shape.idColumn);
                 if (id == null || !nodeIds.add(id)) {
                     continue;
                 }
-                nodes.add(toG6Node(record, nodePath, nodeMeta));
+                nodes.add(standardNode ? toG6Node(record, nodePath, nodeMeta)
+                        : toG6NodeGeneric(record, shape));
             }
             edges = queryEdgesByEndpoints(graph, edgePath, edgeMeta, nodeIds, MAX_RESULT_ROWS);
             Set<String> known = new HashSet<>(nodeIds);
@@ -191,14 +194,19 @@ public class GraphQueryService {
             nodes.addAll(extraNodes);
         } else {
             // 命中的边 → 组装边，再补齐两端节点
+            boolean standardEdge = sameColumn(shape.sourceColumn, edgeMeta.sourceColumn)
+                    && sameColumn(shape.targetColumn, edgeMeta.targetColumn);
             Set<String> endpointIds = new LinkedHashSet<>();
             for (Map<String, Object> record : records) {
-                String source = cellValue(record, edgePath, edgeMeta.sourceColumn);
-                String target = cellValue(record, edgePath, edgeMeta.targetColumn);
+                String source = standardEdge ? cellValue(record, edgePath, edgeMeta.sourceColumn)
+                        : shapeValue(record, shape.sourceColumn);
+                String target = standardEdge ? cellValue(record, edgePath, edgeMeta.targetColumn)
+                        : shapeValue(record, shape.targetColumn);
                 if (source == null || target == null) {
                     continue;
                 }
-                edges.add(toG6Edge(record, edgePath, edgeMeta));
+                edges.add(standardEdge ? toG6Edge(record, edgePath, edgeMeta)
+                        : toG6EdgeGeneric(record, shape));
                 endpointIds.add(source);
                 endpointIds.add(target);
             }
@@ -321,32 +329,41 @@ public class GraphQueryService {
             // 单次原子 bootstrap 返回全部节点/边 + 关联补齐，交给前端力导向渲染；
             // 只有大数据规模才逐行 flush 推送，配合固定圆盘 + 视口懒加载。
             if (records != null && records.size() <= STREAM_SCALE_THRESHOLD) {
-                boolean isNode = looksLikeNodeResult(records, nodePath, nodeMeta);
-                boolean isEdge = !isNode && looksLikeEdgeResult(records, edgePath, edgeMeta);
+                ResultShape shape = records.isEmpty() ? null : resolveShape(records.get(0), nodeMeta, edgeMeta);
+                boolean isNode = shape == null || shape.node;
+                boolean standardNode = shape == null || sameColumn(shape.idColumn, nodeMeta.idColumn);
+                boolean standardEdge = shape != null && !shape.node
+                        && sameColumn(shape.sourceColumn, edgeMeta.sourceColumn)
+                        && sameColumn(shape.targetColumn, edgeMeta.targetColumn);
                 List<Map<String, Object>> nodes = new ArrayList<>();
                 List<Map<String, Object>> edges = new ArrayList<>();
                 if (isNode) {
                     Set<String> ids = new LinkedHashSet<>();
                     for (Map<String, Object> row : records) {
-                        String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                        String id = standardNode ? cellValue(row, nodePath, nodeMeta.idColumn)
+                                : shapeValue(row, shape.idColumn);
                         if (id == null || !ids.add(id)) {
                             continue;
                         }
-                        nodes.add(toG6Node(row, nodePath, nodeMeta));
+                        nodes.add(standardNode ? toG6Node(row, nodePath, nodeMeta)
+                                : toG6NodeGeneric(row, shape));
                     }
                     edges = queryEdgesByEndpoints(graph, edgePath, edgeMeta, ids, MAX_RESULT_ROWS);
                     Set<String> known = new HashSet<>(ids);
                     nodes.addAll(queryNodesByIds(graph, nodePath, nodeMeta,
                             missingEndpoints(edges, known, edgePath, edgeMeta), MAX_RESULT_ROWS));
-                } else if (isEdge) {
+                } else if (shape != null) {
                     Set<String> endpoints = new LinkedHashSet<>();
                     for (Map<String, Object> row : records) {
-                        String src = cellValue(row, edgePath, edgeMeta.sourceColumn);
-                        String tgt = cellValue(row, edgePath, edgeMeta.targetColumn);
+                        String src = standardEdge ? cellValue(row, edgePath, edgeMeta.sourceColumn)
+                                : shapeValue(row, shape.sourceColumn);
+                        String tgt = standardEdge ? cellValue(row, edgePath, edgeMeta.targetColumn)
+                                : shapeValue(row, shape.targetColumn);
                         if (src == null || tgt == null) {
                             continue;
                         }
-                        edges.add(toG6Edge(row, edgePath, edgeMeta));
+                        edges.add(standardEdge ? toG6Edge(row, edgePath, edgeMeta)
+                                : toG6EdgeGeneric(row, shape));
                         endpoints.add(src);
                         endpoints.add(tgt);
                     }
@@ -371,24 +388,33 @@ public class GraphQueryService {
                 pw.flush();
                 return;
             }
+            final ResultShape[] shapeRef = {null};
+            final boolean[] standardNode = {false};
+            final boolean[] standardEdge = {false};
             for (Map<String, Object> row : records) {
                 if (row.isEmpty()) {
                     continue;
                 }
                 if (!typeResolved[0]) {
-                    List<Map<String, Object>> first = java.util.Collections.singletonList(row);
-                    isNodeResult[0] = looksLikeNodeResult(first, nodePath, nodeMeta);
-                    typeResolved[0] = isNodeResult[0] || looksLikeEdgeResult(first, edgePath, edgeMeta);
+                    shapeRef[0] = resolveShape(row, nodeMeta, edgeMeta);
+                    typeResolved[0] = shapeRef[0] != null;
                     if (!typeResolved[0]) {
                         continue;
                     }
+                    isNodeResult[0] = shapeRef[0].node;
+                    standardNode[0] = isNodeResult[0]
+                            && sameColumn(shapeRef[0].idColumn, nodeMeta.idColumn);
+                    standardEdge[0] = !isNodeResult[0]
+                            && sameColumn(shapeRef[0].sourceColumn, edgeMeta.sourceColumn)
+                            && sameColumn(shapeRef[0].targetColumn, edgeMeta.targetColumn);
                     Map<String, Object> meta = new LinkedHashMap<>();
                     meta.put("type", "meta");
                     meta.put("resultType", isNodeResult[0] ? "node" : "edge");
                     pw.println(mapper.writeValueAsString(meta));
                 }
                 if (isNodeResult[0]) {
-                    String id = cellValue(row, nodePath, nodeMeta.idColumn);
+                    String id = standardNode[0] ? cellValue(row, nodePath, nodeMeta.idColumn)
+                            : shapeValue(row, shapeRef[0].idColumn);
                     if (id == null) {
                         continue;
                     }
@@ -396,11 +422,14 @@ public class GraphQueryService {
                     endpointIds.add(id);
                     Map<String, Object> line = new LinkedHashMap<>();
                     line.put("type", "node");
-                    line.put("data", toG6Node(row, nodePath, nodeMeta));
+                    line.put("data", standardNode[0] ? toG6Node(row, nodePath, nodeMeta)
+                            : toG6NodeGeneric(row, shapeRef[0]));
                     pw.println(mapper.writeValueAsString(line));
                 } else {
-                    String source = cellValue(row, edgePath, edgeMeta.sourceColumn);
-                    String target = cellValue(row, edgePath, edgeMeta.targetColumn);
+                    String source = standardEdge[0] ? cellValue(row, edgePath, edgeMeta.sourceColumn)
+                            : shapeValue(row, shapeRef[0].sourceColumn);
+                    String target = standardEdge[0] ? cellValue(row, edgePath, edgeMeta.targetColumn)
+                            : shapeValue(row, shapeRef[0].targetColumn);
                     if (source == null || target == null) {
                         continue;
                     }
@@ -409,7 +438,8 @@ public class GraphQueryService {
                     endpointIds.add(target);
                     Map<String, Object> line = new LinkedHashMap<>();
                     line.put("type", "edge");
-                    line.put("data", toG6Edge(row, edgePath, edgeMeta));
+                    line.put("data", standardEdge[0] ? toG6Edge(row, edgePath, edgeMeta)
+                            : toG6EdgeGeneric(row, shapeRef[0]));
                     pw.println(mapper.writeValueAsString(line));
                 }
                 // 定期 flush，让前端尽早开始消费（chunked 传输）
@@ -934,54 +964,161 @@ public class GraphQueryService {
     }
 
     /**
-     * 安全校验：只允许单条 SELECT，且唯一 FROM 路径必须是本图谱的 nodes 或 edges。
-     * 拒绝注释、多语句、DDL/DML、子查询里的第二个 FROM。
+     * 图模式与表格模式使用同一套只读安全校验：允许 SELECT / WITH（CTE）、JOIN、UNION，
+     * 拒绝多语句、DDL/DML 与跨图谱引用；单表路径不在此处限制，由结果判型与组装统一处理。
      */
     static String validateAndScope(String sql, KnowledgeGraphEntity graph) {
-        if (sql == null || sql.trim().isEmpty()) {
-            throw new IllegalArgumentException("查询语句不能为空");
-        }
-        String q = stripSqlComments(sql).trim();
-        // 去尾分号；多个分号（多语句）直接拒绝
-        while (q.endsWith(";")) {
-            q = q.substring(0, q.length() - 1).trim();
-        }
-        if (q.contains(";")) {
-            throw new IllegalArgumentException("只允许执行单条查询语句");
-        }
-        String upper = q.toUpperCase(Locale.ROOT);
-        if (!upper.startsWith("SELECT")) {
-            throw new IllegalArgumentException("只允许 SELECT 查询，禁止修改数据的语句");
-        }
-        for (String banned : new String[]{" INSERT ", " UPDATE ", " DELETE ", " DROP ", " CREATE ",
-                " ALTER ", " TRUNCATE ", " GRANT ", " REVOKE ", " JOIN ", " UNION ", " GROUP ",
-                " HAVING ", " INTO "}) {
-            if ((" " + upper + " ").contains(banned)) {
-                throw new IllegalArgumentException("查询中包含禁止的操作: " + banned.trim());
-            }
-        }
-        // 只允许一个 FROM（子查询/多表 JOIN 暂不支持）
-        int fromCount = countWord(upper, "FROM");
-        if (fromCount != 1) {
-            throw new IllegalArgumentException("当前只支持单表查询（语句中只能有一个 FROM）");
-        }
-        Matcher m = SELECT_FROM.matcher(q);
-        if (!m.find()) {
-            throw new IllegalArgumentException("无法解析 SELECT ... FROM <表路径>");
-        }
-        String path = unquote(m.group(1)).toLowerCase(Locale.ROOT);
-        String allowedNodes = (DATA_NAMESPACE + "." + graph.getName() + ".nodes").toLowerCase(Locale.ROOT);
-        String allowedEdges = (DATA_NAMESPACE + "." + graph.getName() + ".edges").toLowerCase(Locale.ROOT);
-        if (!path.equals(allowedNodes) && !path.equals(allowedEdges)
-                && !path.equals(unquote(graph.getNodePath()).toLowerCase(Locale.ROOT))
-                && !path.equals(unquote(graph.getEdgePath()).toLowerCase(Locale.ROOT))) {
-            throw new IllegalArgumentException("只能查询本图谱的表: " + allowedNodes + " 或 " + allowedEdges);
-        }
-        // 不强制加 LIMIT：SQL 真实结果是多少就返回多少（结果体由调用方/前端自行控制）
-        return q;
+        return validateMultiSql(sql, graph);
     }
 
     /** 判定结果列是否来自节点表：id/label 两列至少命中一个 */
+    /** 查询结果形态：单表与 CTE/多表投影统一映射成节点集或边集 */
+    private static final class ResultShape {
+        final boolean node;
+        final String idColumn;
+        final String labelColumn;
+        final String sourceColumn;
+        final String targetColumn;
+        final String typeColumn;
+
+        ResultShape(boolean node, String idColumn, String labelColumn,
+                    String sourceColumn, String targetColumn, String typeColumn) {
+            this.node = node;
+            this.idColumn = idColumn;
+            this.labelColumn = labelColumn;
+            this.sourceColumn = sourceColumn;
+            this.targetColumn = targetColumn;
+            this.typeColumn = typeColumn;
+        }
+    }
+
+    /**
+     * 按结果列名判定形态：边端点对（source/target 或 *_source/*_target）优先，
+     * 再判节点 ID/label 列。采用精确列名匹配，避免把 mst_id 等投影别名误当节点 ID。
+     */
+    private static ResultShape resolveShape(Map<String, Object> first,
+                                            KnowledgeGraphService.NodeTableMeta nodeMeta,
+                                            KnowledgeGraphService.EdgeTableMeta edgeMeta) {
+        if (first == null || first.isEmpty()) {
+            return null;
+        }
+        Set<String> keys = first.keySet();
+        String src = findColumnExact(keys, "source", edgeMeta == null ? null : edgeMeta.sourceColumn);
+        String tgt = findColumnExact(keys, "target", edgeMeta == null ? null : edgeMeta.targetColumn);
+        if (src == null) src = findColumnSuffix(keys, "source");
+        if (tgt == null) tgt = findColumnSuffix(keys, "target");
+        if (src != null && tgt != null && !src.equals(tgt)) {
+            String type = findColumnExact(keys, "type", edgeMeta == null ? null : edgeMeta.typeColumn);
+            if (type == null) type = findColumnSuffix(keys, "type");
+            return new ResultShape(false, null, null, src, tgt, type);
+        }
+        String id = findColumnExact(keys, "id", nodeMeta == null ? null : nodeMeta.idColumn);
+        String label = findColumnExact(keys, "label", nodeMeta == null ? null : nodeMeta.labelColumn);
+        if (id != null || label != null) {
+            return new ResultShape(true, id != null ? id : "id", label, null, null, null);
+        }
+        // 多表 JOIN 投影的别名形态：结果含两个 *_id 列（如 m_id / b_id）表示一条关系的两端
+        java.util.List<String> aliasIds = new ArrayList<>();
+        for (String k : keys) {
+            String clean = stripBom(k).toLowerCase(Locale.ROOT);
+            if (clean.endsWith("_id") && clean.length() > 3) {
+                aliasIds.add(k);
+            }
+        }
+        if (aliasIds.size() >= 2) {
+            String type = findColumnSuffix(keys, "type");
+            return new ResultShape(false, null, null, aliasIds.get(0), aliasIds.get(1), type);
+        }
+        return null;
+    }
+
+    private static String stripBom(String s) {
+        return s == null ? "" : s.replace("\uFEFF", "").trim();
+    }
+
+    /** 精确列名匹配（允许 _ 前缀与表路径前缀，不接受 mst_id 这类后缀别名） */
+    private static String findColumnExact(Set<String> keys, String... names) {
+        for (String name : names) {
+            if (name == null) continue;
+            String c = stripBom(name).toLowerCase(Locale.ROOT);
+            for (String k : keys) {
+                String clean = stripBom(k).toLowerCase(Locale.ROOT);
+                if (clean.equals(c) || clean.equals("_" + c) || clean.endsWith("." + c)) {
+                    return k;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 别名后缀匹配（如 p2p_source / rel_target / itr_type） */
+    private static String findColumnSuffix(Set<String> keys, String suffix) {
+        String s = suffix.toLowerCase(Locale.ROOT);
+        for (String k : keys) {
+            String clean = stripBom(k).toLowerCase(Locale.ROOT);
+            if (clean.equals("_" + s) || clean.endsWith("_" + s) || clean.endsWith("." + s)) {
+                return k;
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameColumn(String actual, String expected) {
+        if (actual == null || expected == null) return false;
+        String a = stripBom(actual).toLowerCase(Locale.ROOT);
+        String e = stripBom(expected).toLowerCase(Locale.ROOT);
+        return a.equals(e) || a.equals("_" + e) || a.endsWith("." + e);
+    }
+
+    private static String shapeValue(Map<String, Object> row, String column) {
+        if (column == null) return null;
+        Object v = row.get(column);
+        if (v == null) return null;
+        if (v instanceof byte[]) return new String((byte[]) v, java.nio.charset.StandardCharsets.UTF_8);
+        String s = String.valueOf(v);
+        return s.isEmpty() ? null : s;
+    }
+
+    /** CTE/多表投影结果的通用边组装：按实际返回的端点与类型列取值，其余列放入属性 */
+    private static Map<String, Object> toG6EdgeGeneric(Map<String, Object> row, ResultShape shape) {
+        Map<String, Object> edge = new LinkedHashMap<>();
+        edge.put("source", shapeValue(row, shape.sourceColumn));
+        edge.put("target", shapeValue(row, shape.targetColumn));
+        String label = shapeValue(row, shape.typeColumn);
+        edge.put("label", label == null ? "" : label);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : row.entrySet()) {
+            String k = e.getKey();
+            if (k.equals(shape.sourceColumn) || k.equals(shape.targetColumn)
+                    || k.equals(shape.typeColumn)) {
+                continue;
+            }
+            Object v = e.getValue();
+            if (v != null && !String.valueOf(v).isEmpty()) properties.put(k, v);
+        }
+        edge.put("properties", properties);
+        return edge;
+    }
+
+    /** CTE/多表投影结果的通用节点组装 */
+    private static Map<String, Object> toG6NodeGeneric(Map<String, Object> row, ResultShape shape) {
+        Map<String, Object> node = new LinkedHashMap<>();
+        String id = shapeValue(row, shape.idColumn);
+        String label = shapeValue(row, shape.labelColumn);
+        node.put("id", id);
+        node.put("label", label != null ? label : id);
+        node.put("labelType", label != null ? label : "未分类");
+        Map<String, Object> properties = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : row.entrySet()) {
+            String k = e.getKey();
+            if (k.equals(shape.idColumn) || k.equals(shape.labelColumn)) continue;
+            Object v = e.getValue();
+            if (v != null && !String.valueOf(v).isEmpty()) properties.put(k, v);
+        }
+        node.put("properties", properties);
+        return node;
+    }
+
     private static boolean looksLikeNodeResult(List<Map<String, Object>> records, String nodePath,
                                                KnowledgeGraphService.NodeTableMeta meta) {
         if (records.isEmpty() || meta == null || meta.idColumn == null) {
