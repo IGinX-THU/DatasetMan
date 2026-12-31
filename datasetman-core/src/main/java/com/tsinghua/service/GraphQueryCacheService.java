@@ -30,6 +30,8 @@ public class GraphQueryCacheService {
 
     public static final String CACHE_NAME = "graphQuery";
     public static final long TTL_MS = 5L * 60 * 1000;
+    /** G6 装配结果缓存（节点/边对象复用），heap-only tier 按引用存取 */
+    public static final String G6_ASSEMBLY_CACHE_NAME = "g6Assembly";
 
     @Autowired
     private CacheManager cacheManager;
@@ -66,14 +68,44 @@ public class GraphQueryCacheService {
         Cache cache = cacheManager.getCache(CACHE_NAME);
         if (cache != null) {
             cache.clear();
-            log.info("图谱缓存已清空: name={}", name);
+        }
+        Cache assembly = cacheManager.getCache(G6_ASSEMBLY_CACHE_NAME);
+        if (assembly != null) {
+            assembly.clear();
+        }
+        log.info("图谱缓存已清空（含 G6 装配缓存）: name={}", name);
+    }
+
+    /** G6 装配缓存读取（heap tier 存对象引用，命中零拷贝零反序列化） */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> getG6(String key) {
+        if (key == null) {
+            return null;
+        }
+        Cache cache = cacheManager.getCache(G6_ASSEMBLY_CACHE_NAME);
+        if (cache == null) {
+            return null;
+        }
+        Cache.ValueWrapper w = cache.get(key);
+        return w == null ? null : (Map<String, Object>) w.get();
+    }
+
+    /** G6 装配缓存写入 */
+    public void putG6(String key, Map<String, Object> value) {
+        if (key == null || value == null) {
+            return;
+        }
+        Cache cache = cacheManager.getCache(G6_ASSEMBLY_CACHE_NAME);
+        if (cache != null) {
+            cache.put(key, value);
         }
     }
 
     public Map<String, Object> stats() {
         Map<String, Object> s = new LinkedHashMap<>();
         s.put("provider", "Spring Cache + Ehcache 3 (JCache)");
-        s.put("tiers", "heap 32MB / offheap 64MB / disk 2GB (non-persistent)");
+        s.put("tiers", "graphQuery: heap 32MB / offheap 64MB / disk 2GB (non-persistent); "
+                + "g6Assembly: heap 100k entries (reference-held, no expiry tiers)");
         s.put("ttlMs", TTL_MS);
         return s;
     }

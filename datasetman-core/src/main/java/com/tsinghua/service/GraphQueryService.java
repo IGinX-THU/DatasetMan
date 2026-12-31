@@ -72,44 +72,30 @@ public class GraphQueryService {
             });
 
     /**
-     * 装配结果 LRU（进程内有界缓存）：二级索引路径产出的 G6 节点/边按
-     * graphId+id 确定性可复用，相邻查询免重复组装同一批对象。
-     * 上限 10 万条（约几十 MB 内），超出按访问序淘汰。
+     * 装配结果缓存（Ehcache g6Assembly，heap-only 按引用存取）：
+     * 二级索引路径产出的 G6 节点/边按 graphId+id 确定性可复用，
+     * 相邻查询免重复组装同一批对象；图谱导入/删除时由 invalidateGraph 联动清空。
      */
-    private static final Map<String, Map<String, Object>> G6_NODE_CACHE = newG6LruCache();
-    private static final Map<String, Map<String, Object>> G6_EDGE_CACHE = newG6LruCache();
-
-    private static Map<String, Map<String, Object>> newG6LruCache() {
-        return java.util.Collections.synchronizedMap(
-                new LinkedHashMap<String, Map<String, Object>>(1024, 0.75f, true) {
-                    @Override
-                    protected boolean removeEldestEntry(Map.Entry<String, Map<String, Object>> eldest) {
-                        return size() > 100_000;
-                    }
-                });
-    }
-
-    /** 二级索引路径的节点装配（带 LRU 复用；产物只读共享，enrich 以替换方式写回列表） */
-    private static Map<String, Object> cachedG6Node(long graphId,
-                                                    GraphSecondaryIndexService.GraphIndex idx, int row) {
+    private Map<String, Object> cachedG6Node(long graphId,
+                                             GraphSecondaryIndexService.GraphIndex idx, int row) {
         String key = graphId + "|N|" + idx.value(idx.nodeIdDict[row]);
-        Map<String, Object> cached = G6_NODE_CACHE.get(key);
+        Map<String, Object> cached = graphQueryCacheService.getG6(key);
         if (cached == null) {
             cached = idx.g6Node(row);
-            G6_NODE_CACHE.put(key, cached);
+            graphQueryCacheService.putG6(key, cached);
         }
         return cached;
     }
 
-    /** 二级索引路径的边装配（带 LRU 复用） */
-    private static Map<String, Object> cachedG6Edge(long graphId,
-                                                    GraphSecondaryIndexService.GraphIndex idx, int row) {
+    /** 二级索引路径的边装配（带缓存复用） */
+    private Map<String, Object> cachedG6Edge(long graphId,
+                                             GraphSecondaryIndexService.GraphIndex idx, int row) {
         String key = graphId + "|E|" + idx.edgeSource(row) + "\u0000" + idx.edgeTarget(row)
                 + "\u0000" + idx.value(idx.edgeTypeDict[row]);
-        Map<String, Object> cached = G6_EDGE_CACHE.get(key);
+        Map<String, Object> cached = graphQueryCacheService.getG6(key);
         if (cached == null) {
             cached = idx.g6Edge(row);
-            G6_EDGE_CACHE.put(key, cached);
+            graphQueryCacheService.putG6(key, cached);
         }
         return cached;
     }

@@ -31,4 +31,21 @@
 
     <cache alias="graphQuery" uses-template="graphQueryTemplate"/>
 
+    <!--
+      G6 装配结果缓存（GraphQueryService 的节点/边对象复用）：
+      仅 heap 层、按条目数封顶——heap 层存对象引用，命中零拷贝零反序列化，
+      超限由 ehcache 按 LRU 淘汰（不下沉 offheap/disk，保持引用语义）。
+      24h TTL 仅作图谱未正常失效时的兜底；导入/删除图谱时由 invalidateGraph 主动清空。
+    -->
+    <cache alias="g6Assembly">
+        <key-type>java.lang.String</key-type>
+        <value-type>java.lang.Object</value-type>
+        <expiry>
+            <ttl unit="hours">24</ttl>
+        </expiry>
+        <resources>
+            <heap unit="entries">100000</heap>
+        </resources>
+    </cache>
+
 </config>

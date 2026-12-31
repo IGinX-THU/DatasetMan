@@ -2810,17 +2810,56 @@ function showVisualAnalysis() {
                 loadKnowledgeGraphTree(false);
             }
         });
-        // 名称搜索：点击放大镜或回车触发（不做输入即搜）
-        const filterInput = document.getElementById('knowledgeGraphTreeFilter');
-        if (filterInput) {
-            filterInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') loadKnowledgeGraphTree(true);
+        // 名称搜索已升级为知识图谱 SQL 查询入口（与左侧 SQL 搜索框同款交互）
+        const kgSqlInput = document.getElementById('kgSqlQueryInput');
+        if (kgSqlInput) {
+            kgSqlInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    runKnowledgeGraphSql();
+                }
             });
         }
-        const searchBtn = document.getElementById('knowledgeGraphTreeSearchBtn');
-        if (searchBtn) {
-            searchBtn.addEventListener('click', () => loadKnowledgeGraphTree(true));
+        const kgSqlBtn = document.getElementById('btn-kg-sql-execute');
+        if (kgSqlBtn) {
+            kgSqlBtn.addEventListener('click', () => runKnowledgeGraphSql());
         }
+    }
+
+    /**
+     * 右侧知识图谱栏 SQL 快捷查询：与左侧 SQL 搜索框对齐。
+     * 语句中需写明 knowledge_graphs.<图谱名>.nodes/edges，执行时打开详情页并自动运行；
+     * 历史与「知识图谱查询」入口页共用 kg_entry_history_v1。
+     */
+    function runKnowledgeGraphSql() {
+        const input = document.getElementById('kgSqlQueryInput');
+        const sql = (input?.value || '').trim();
+        if (!sql) {
+            if (window.showToast) window.showToast('请输入知识图谱 SQL 查询语句', 'warning');
+            return;
+        }
+        const m = /knowledge_graphs\.([0-9A-Za-z_\-\u4e00-\u9fa5]+)\.(?:nodes|edges)\b/i.exec(sql);
+        if (!m) {
+            if (window.showToast) window.showToast('请在 SQL 中写明 knowledge_graphs.图谱名.nodes 或 .edges', 'warning');
+            return;
+        }
+        const name = m[1];
+        try {
+            const KEY = 'kg_entry_history_v1';
+            const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+            const list = (Array.isArray(arr) ? arr : []).filter(s => s !== sql);
+            list.unshift(sql);
+            localStorage.setItem(KEY, JSON.stringify(list.slice(0, 50)));
+        } catch (ignore) { /* 历史记录失败不影响执行 */ }
+        if (window.syncKnowledgeGraphTree) window.syncKnowledgeGraphTree(name);
+        showComponent('knowledgeGraphDetail', { name, skipInitialSample: true });
+        setTimeout(() => {
+            const detail = document.getElementById('knowledgeGraphDetail');
+            if (!detail) return;
+            if (typeof detail.setQuerySql === 'function') detail.setQuerySql(sql);
+            if (typeof detail.focusQuery === 'function') detail.focusQuery();
+            if (typeof detail.runGraphQuery === 'function') detail.runGraphQuery();
+        }, 120);
     }
 
     function onKnowledgeGraphTreeClick(e) {

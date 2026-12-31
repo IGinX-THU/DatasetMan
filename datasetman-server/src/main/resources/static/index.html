@@ -363,7 +363,7 @@
                 </div>
                 <div class="sql-search-row">
                     <span class="sql-search-label" title="只读 SQL 搜索（SELECT/SHOW）">SQL</span>
-                    <textarea id="sqlQueryInput" class="sql-search-input" rows="1" placeholder="搜索 SQL..."></textarea>
+                    <textarea id="sqlQueryInput" class="sql-search-input" rows="1" placeholder="查询SQL..."></textarea>
                     <button class="sql-search-btn" id="btn-sql-execute" type="button" title="运行 SQL (Ctrl+Enter)">
                         <svg class="sql-search-icon" viewBox="0 0 16 16" aria-hidden="true">
                             <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
@@ -452,12 +452,18 @@
                     <div class="loading-placeholder">正在加载数据集...</div>
                 </div>
             </div>
-            <!-- 知识图谱面板（分页查询+下拉加载，平铺列表非树形） -->
+            <!-- 知识图谱面板（SQL 查询入口 + 图谱列表，与左侧 SQL 搜索框同款交互） -->
             <div class="sidebar-panel right-sidebar-panel" data-panel="knowledge">
                 <div class="sidebar-title">知识图谱</div>
-                <div class="kg-search-row">
-                    <input id="knowledgeGraphTreeFilter" class="kg-search-input" type="text" placeholder="搜索图谱名称...">
-                    <button id="knowledgeGraphTreeSearchBtn" class="kg-search-btn" type="button" title="搜索">🔍</button>
+                <div class="sql-search-row">
+                    <span class="sql-search-label" title="知识图谱 SQL 查询（SELECT，语句中需写明 knowledge_graphs.图谱名.nodes/edges）">KG</span>
+                    <textarea id="kgSqlQueryInput" class="sql-search-input" rows="1" placeholder="查询SQL..."></textarea>
+                    <button class="sql-search-btn" id="btn-kg-sql-execute" type="button" title="运行图谱 SQL (Ctrl+Enter)">
+                        <svg class="sql-search-icon" viewBox="0 0 16 16" aria-hidden="true">
+                            <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
+                            <path d="M10 10l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path>
+                        </svg>
+                    </button>
                 </div>
                 <div class="tree" id="knowledgeGraphTree">
                     <div class="loading-placeholder">正在加载知识图谱...</div>

@@ -7,6 +7,7 @@
  */
 class KnowledgeGraphList extends HTMLElement {
     static get HISTORY_KEY() { return 'kg_entry_history_v1'; }
+    static get SAVED_KEY() { return 'kg_entry_saved_v1'; }
 
     constructor() {
         super();
@@ -16,6 +17,7 @@ class KnowledgeGraphList extends HTMLElement {
         this.total = 0;
         this.filter = '';
         this.queryHistory = this.loadStore(KnowledgeGraphList.HISTORY_KEY);
+        this.savedQueries = this.loadStore(KnowledgeGraphList.SAVED_KEY);
         this.historyCursor = -1;
     }
 
@@ -65,7 +67,34 @@ class KnowledgeGraphList extends HTMLElement {
                 .kg-list-layout .kg-query {
                     display:flex; align-items:center; gap:8px; padding:8px 20px;
                     background:#f8fafc; border-bottom:1px solid #e8ecf3; flex-shrink:0;
+                    position:relative;
                 }
+                /* 查询历史 / 收藏菜单（与详情页 query-menu 同款交互） */
+                .kg-list-layout .kg-menu-btn {
+                    border:none; background:none; font-size:11px;
+                    color:#4c89ff; cursor:pointer; flex-shrink:0; white-space:nowrap;
+                }
+                .kg-list-layout .kg-menu-btn:hover { text-decoration:underline; }
+                .kg-list-layout .kg-menu-pop {
+                    position:absolute; right:20px; top:100%; z-index:60;
+                    width:460px; max-height:260px; overflow:auto;
+                    background:#fff; border:1px solid #dfe5ee; border-radius:5px;
+                    box-shadow:0 6px 20px rgba(0,0,0,.12); display:none;
+                }
+                .kg-list-layout .kg-menu-pop.open { display:block; }
+                .kg-list-layout .kg-menu-head {
+                    display:flex; align-items:center; justify-content:space-between;
+                    padding:7px 10px; background:#f1f5f9; font-size:11px;
+                    font-weight:600; color:#475569;
+                }
+                .kg-list-layout .kg-menu-item {
+                    padding:6px 10px; font-size:11px; cursor:pointer;
+                    font-family:Consolas, Monaco, monospace; color:#334155;
+                    border-bottom:1px solid #f1f5f9;
+                    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+                }
+                .kg-list-layout .kg-menu-item:hover { background:#eef4ff; color:#2c62c7; }
+                .kg-list-layout .kg-menu-empty { padding:10px; font-size:11px; color:#9aa4b2; }
                 .kg-list-layout .kg-query textarea {
                     flex:1; min-width:0; height:76px; min-height:56px; resize:vertical;
                     border:1px solid #d1d5db; border-radius:4px; padding:8px 10px;
@@ -121,6 +150,9 @@ class KnowledgeGraphList extends HTMLElement {
                     </select>
                     <button type="button" class="toolbar-btn blue" id="quickRunBtn">运行</button>
                     <span class="kg-meta" id="queryMsg"></span>
+                    <button type="button" class="kg-menu-btn" id="queryMenuBtn" title="查询历史与收藏">历史 ▾</button>
+                    <!-- 弹层必须位于 .kg-query 内部：absolute top:100% 以它为定位锚，放外面会跑到视口外 -->
+                    <div class="kg-menu-pop" id="queryMenuPop"></div>
                 </div>
                 <div class="kg-card">
                     <div class="kg-card-bar">
@@ -190,6 +222,66 @@ class KnowledgeGraphList extends HTMLElement {
                 this.historyCursor--;
                 editor.value = this.historyCursor >= 0 ? this.queryHistory[this.historyCursor] : '';
             }
+        });
+        // 查询历史 / 收藏菜单（与详情页同款交互）
+        $('queryMenuBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            const pop = $('queryMenuPop');
+            if (!pop) return;
+            const open = pop.classList.toggle('open');
+            if (open) this.renderQueryMenu();
+        });
+        if (!this._menuDocBound) {
+            this._menuDocBound = true;
+            document.addEventListener('click', () => {
+                document.getElementById('queryMenuPop')?.classList.remove('open');
+            });
+        }
+    }
+
+    /** 渲染历史/收藏弹层：点击条目回填查询框（不自动执行），支持清空历史与收藏当前 SQL */
+    renderQueryMenu() {
+        const pop = this.$('queryMenuPop');
+        if (!pop) return;
+        const esc = (s) => this.esc(String(s == null ? '' : s).replace(/\s+/g, ' '));
+        const hist = this.queryHistory.slice(0, 12).map((s, i) =>
+            `<div class="kg-menu-item" data-h="${i}" title="${esc(s)}">${esc(s)}</div>`).join('')
+            || '<div class="kg-menu-empty">暂无历史（运行过的查询会自动记录）</div>';
+        const saved = this.savedQueries.slice(0, 12).map((s, i) =>
+            `<div class="kg-menu-item" data-s="${i}" title="${esc(s)}">★ ${esc(s)}</div>`).join('')
+            || '<div class="kg-menu-empty">暂无收藏（可收藏当前输入的 SQL）</div>';
+        pop.innerHTML = '<div class="kg-menu-head"><span>查询历史</span><button type="button" class="kg-menu-btn" data-clear="h">清空</button></div>'
+            + hist
+            + '<div class="kg-menu-head"><span>收藏查询</span><button type="button" class="kg-menu-btn" data-save="1">☆ 收藏当前 SQL</button></div>'
+            + saved;
+        pop.querySelectorAll('[data-h]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const editor = this.$('quickSql');
+            if (editor) { editor.value = this.queryHistory[Number(el.dataset.h)]; editor.focus(); }
+            pop.classList.remove('open');
+        }));
+        pop.querySelectorAll('[data-s]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const editor = this.$('quickSql');
+            if (editor) { editor.value = this.savedQueries[Number(el.dataset.s)]; editor.focus(); }
+            pop.classList.remove('open');
+        }));
+        pop.querySelector('[data-clear="h"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.queryHistory = [];
+            this.saveStore(KnowledgeGraphList.HISTORY_KEY, []);
+            this.historyCursor = -1;
+            this.renderQueryMenu();
+        });
+        pop.querySelector('[data-save="1"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const sql = (this.$('quickSql').value || '').trim();
+            if (!sql) { this.setMsg('请先在查询框输入要收藏的 SQL', false); return; }
+            if (!this.savedQueries.includes(sql)) {
+                this.savedQueries.unshift(sql);
+                this.saveStore(KnowledgeGraphList.SAVED_KEY, this.savedQueries);
+            }
+            this.renderQueryMenu();
         });
     }
 
