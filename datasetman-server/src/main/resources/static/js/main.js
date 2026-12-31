@@ -112,6 +112,12 @@ document.addEventListener('DOMContentLoaded', function() {
         modalitySwitch.addEventListener('change', function() {
             const selectedModality = this.value;
             console.log('手动切换视图为:', selectedModality);
+            // 区分当前工作区展示的数据来源：SQL 查询结果 -> 本地重路由，不调用接口；
+            // 左侧节点数据 -> 用新模态重新加载当前节点
+            if (window.sqlQueryState && window.sqlQueryState.isResultActive()) {
+                window.sqlQueryState.reroute(selectedModality);
+                return;
+            }
             // 临时用选中模态重新加载当前节点
             if (selectedDataSource) {
                 displayNodeByModality(selectedDataSource, selectedModality);
@@ -866,7 +872,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const version = dataset.versionNo || dataset.version || '-';
         
         overlay.innerHTML = `
-            <div style="
+            <div class="app-modal-box" style="
                 background: white;
                 border-radius: 8px;
                 padding: 24px;
@@ -1591,7 +1597,7 @@ document.addEventListener('DOMContentLoaded', function() {
         `;
 
         const dialog = document.createElement('div');
-        dialog.className = 'confirm-dialog';
+        dialog.className = 'confirm-dialog app-modal-box';
         dialog.style.cssText = `
             background: white;
             border-radius: 8px;
@@ -2019,6 +2025,12 @@ function showVisualAnalysis() {
 // 通用显示组件函数
     function showComponent(componentId, ...args) {
         console.log(`显示组件: ${componentId}`, args);
+
+        // 工作区即将展示非 SQL 内容（左侧节点/菜单组件），清除 SQL 结果状态，
+        // 使“数据视图”下拉切换回退到节点加载逻辑
+        if (window.sqlQueryState) {
+            window.sqlQueryState.clear();
+        }
 
         // 弹窗组件不需要清空工作区，但需要隐藏其他弹窗
         const modalComponents = ['registerEmbedded', 'importData', 'modelUpload', 'modelDownload', 'modelEdit', 'datasetDialog', 'knowledgeGraphUpload'];
@@ -3036,6 +3048,7 @@ window.showUserManual = function() {
     
     // 创建模态框内容容器
     const modalContainer = document.createElement('div');
+    modalContainer.className = 'app-modal-box';
     modalContainer.style.cssText = `
         width: 90%;
         height: 90%;
@@ -3143,6 +3156,7 @@ window.showAbout = function() {
     
     // 创建模态框内容容器
     const modalContainer = document.createElement('div');
+    modalContainer.className = 'app-modal-box';
     modalContainer.style.cssText = `
         width: 500px;
         max-width: 90vw;

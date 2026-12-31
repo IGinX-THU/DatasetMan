@@ -477,3 +477,21 @@
     color: #6b7280;
     padding: 48px;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .ec-toolbar { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .ec-empty { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .ec-table { background: #16171b !important; }
+:host-context(html.dark-mode) .ec-table tr:hover { background: #23242a !important; }
+:host-context(html.dark-mode) .action-btn { background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .action-btn.edit { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .ec-dialog { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .ec-dialog-body label { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .ec-cancel-btn { background: #232327 !important; }
+:host-context(html.dark-mode) /* New form styles for evaluation criteria configuration */
+.ec-form { background: #16171b !important; }
+:host-context(html.dark-mode) .ec-field label { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .ec-job-select { background: #232327 !important; }
+:host-context(html.dark-mode) .ec-back-btn { background: #232327 !important; }
+:host-context(html.dark-mode) .ec-table .ec-empty { color: #c6ccd8 !important; }
+/* DARK_MODE_SWEEP_END */

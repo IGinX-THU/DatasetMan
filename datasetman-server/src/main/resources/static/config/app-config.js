@@ -53,6 +53,7 @@ window.AppConfig = {
             'relational/count': '/api/data/relational/count',
             'relational/export': '/api/data/relational/export',
             'time-range': '/api/data/time-range',
+            querysql: '/api/data/querysql',
             import: '/api/data/import',
             export: '/api/data/export',
             delete: '/api/data/delete'

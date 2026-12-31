@@ -127,3 +127,11 @@
     text-align: center;
     color: #6b7280;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .user-manual-container { background: #16171b !important; }
+:host-context(html.dark-mode) .user-manual-toolbar { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .user-manual-preview { background: #16171b !important; }
+:host-context(html.dark-mode) .user-manual-loading,
+.user-manual-error { color: #c6ccd8 !important; }
+/* DARK_MODE_SWEEP_END */

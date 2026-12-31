@@ -48,26 +48,26 @@ class DesktopShell {
             });
         });
         
-        // Bind bottom sidebar icons
-        document.querySelectorAll('.bottom-sidebar-icon').forEach(icon => {
-            icon.addEventListener('click', () => {
-                const target = icon.dataset.target;
-                const panel = icon.dataset.panel;
-                const sidebar = document.querySelector(`.${target}-sidebar`);
+        // Bottom status bar is now a Shadow DOM control (<app-status-bar>).
+        // It only emits a composed event; panel switching / collapsing stays here.
+        document.addEventListener('status-tab-click', (e) => {
+            const { target, panel } = e.detail || {};
+            if (!target || !panel) return;
+            const bar = document.querySelector('app-status-bar');
+            const sidebar = document.querySelector(`.${target}-sidebar`);
 
-                // If clicking the already active icon, collapse the sidebar
-                if (icon.classList.contains('active') && sidebar && !sidebar.classList.contains('collapsed')) {
-                    sidebar.classList.add('collapsed');
-                    return;
-                }
+            // Clicking the already active tab collapses the sidebar
+            if (bar && bar.isActive(target, panel) && sidebar && !sidebar.classList.contains('collapsed')) {
+                sidebar.classList.add('collapsed');
+                return;
+            }
 
-                this.switchSidebarPanel(target, panel);
+            this.switchSidebarPanel(target, panel);
 
-                // Expand sidebar when clicking icons in collapsed state
-                if (sidebar && sidebar.classList.contains('collapsed')) {
-                    sidebar.classList.remove('collapsed');
-                }
-            });
+            // Expand sidebar when clicking a tab in collapsed state
+            if (sidebar && sidebar.classList.contains('collapsed')) {
+                sidebar.classList.remove('collapsed');
+            }
         });
         
         // Bind window menu items
@@ -79,6 +79,12 @@ class DesktopShell {
         const menuToggleRightSidebar = document.getElementById('menu-toggle-right-sidebar');
         if (menuToggleRightSidebar) {
             menuToggleRightSidebar.addEventListener('click', () => this.toggleRightSidebar());
+        }
+
+        // Window menu: toggle the func bar (ribbon) — same logic as the home menu
+        const menuToggleRibbon = document.getElementById('menu-toggle-ribbon');
+        if (menuToggleRibbon) {
+            menuToggleRibbon.addEventListener('click', () => this.toggleFuncBar());
         }
 
         // Initialize window menu checkmark states
@@ -254,6 +260,13 @@ class DesktopShell {
                 menuToggleRightSidebar.classList.remove('active');
             }
         }
+
+        // Initialize func-bar (ribbon) menu state: active when the func bar is visible
+        const funcTabContainer = document.querySelector('.func-tab-container');
+        const menuToggleRibbon = document.getElementById('menu-toggle-ribbon');
+        if (funcTabContainer && menuToggleRibbon) {
+            menuToggleRibbon.classList.toggle('active', funcTabContainer.style.display !== 'none');
+        }
     }
 
     toggleLeftSidebar() {
@@ -283,17 +296,23 @@ class DesktopShell {
     toggleFuncBar() {
         const funcTabContainer = document.querySelector('.func-tab-container');
         const menuHome = document.getElementById('menu-home');
+        const menuToggleRibbon = document.getElementById('menu-toggle-ribbon');
         if (funcTabContainer) {
             const isCollapsed = funcTabContainer.style.display === 'none';
             funcTabContainer.style.display = isCollapsed ? 'flex' : 'none';
 
-            // Toggle home menu active state (active when expanded, inactive when collapsed)
+            // Keep both entry points (home menu + window submenu) in sync:
+            // active when the func bar is visible, inactive when hidden
+            const visible = isCollapsed; // was hidden, now restored
             if (menuHome) {
-                if (isCollapsed) {
+                if (visible) {
                     menuHome.classList.add('active');
                 } else {
                     menuHome.classList.remove('active');
                 }
+            }
+            if (menuToggleRibbon) {
+                menuToggleRibbon.classList.toggle('active', visible);
             }
         }
     }
@@ -353,12 +372,11 @@ class DesktopShell {
     }
 
     updateBottomToggleButtons(target, panel) {
-        document.querySelectorAll(`.bottom-sidebar-icon[data-target="${target}"]`).forEach(icon => {
-            icon.classList.remove('active');
-            if (icon.dataset.panel === panel) {
-                icon.classList.add('active');
-            }
-        });
+        // Delegate active state to the Shadow DOM status bar control
+        const bar = document.querySelector('app-status-bar');
+        if (bar && typeof bar.setActive === 'function') {
+            bar.setActive(target, panel);
+        }
     }
 }
 

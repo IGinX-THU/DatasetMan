@@ -1238,7 +1238,210 @@ tr:hover td {
     display: none !important;
 }
 
-/* Make room for bottom sidebar tabs */
+/* Make room for the 30px bottom status bar (matches 30px top nav height) */
 body {
-    padding-bottom: 40px;
+    padding-bottom: 30px;
 }
+
+/* ===== SQL 快捷查询（ribbon 可换行文本框，结果由 sql-result-panel 组件在工作区展示） ===== */
+.ribbon-sql-group {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ribbon-sql-buttons {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+}
+
+.ribbon-sql-label {
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #333;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    letter-spacing: 1px;
+}
+
+html.dark-mode .ribbon-sql-label {
+    color: #e0e0e0;
+}
+
+.ribbon-view-label {
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #555;
+    margin-right: 6px;
+}
+
+html.dark-mode .ribbon-view-label {
+    color: #bbb;
+}
+
+.ribbon-sql-label {
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #333;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    letter-spacing: 1px;
+    margin-left: 28px;
+    margin-right: 4px;
+}
+
+.ribbon-modality-select {
+    flex-shrink: 0;
+    height: 32px;
+    align-self: center;
+    padding: 0 6px;
+    border: 1px solid #e2e6ef;
+    border-radius: 4px;
+    font-size: 13px;
+    background: #fafbff;
+    color: #333;
+    outline: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+.ribbon-modality-select:focus {
+    border-color: #4c89ff;
+    background: #fff;
+}
+
+html.dark-mode .ribbon-modality-select {
+    background: #2a2a2a;
+    border-color: #404040;
+    color: #e0e0e0;
+}
+
+.ribbon-sql-textarea {
+    flex: 1 1 400px;
+    width: auto;
+    min-width: 320px;
+    max-width: 1200px;
+    min-height: 40px;
+    height: 40px;
+    max-height: 40px;
+    resize: none;
+    align-self: center;
+    padding: 8px 12px;
+    border: 1px solid #e2e6ef;
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 1.5;
+    background: #fafbff;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    box-sizing: border-box;
+    outline: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+.ribbon-sql-textarea:focus {
+    border-color: #4c89ff;
+    background: #fff;
+}
+
+/* 暗黑模式 */
+html.dark-mode .ribbon-sql-textarea {
+    background: #2a2a2a;
+    border-color: #404040;
+    color: #e0e0e0;
+}
+
+html.dark-mode .ribbon-sql-textarea:focus {
+    background: #232323;
+}
+
+/* ===== 左侧边栏 SQL 搜索 ===== */
+.sql-search-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--v12-line, #dfe5ee);
+    background: #f8fafd;
+}
+.sql-search-label {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    letter-spacing: .3px;
+    color: var(--v12-brand-d, #1e59c4);
+}
+.sql-search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    padding: 3px 7px;
+    border: 1px solid #c9d6e8;
+    border-radius: 4px;
+    font-size: 12px;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    background: #fff;
+    color: #25314a;
+    box-sizing: border-box;
+    outline: none;
+    transition: border-color .14s ease, box-shadow .14s ease;
+}
+.sql-search-input::placeholder {
+    color: #8b99ae;
+    font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    font-size: 11px;
+}
+.sql-search-input:focus {
+    border-color: #2d6cdf;
+    box-shadow: 0 0 0 3px rgba(45, 108, 223, .12);
+}
+.sql-search-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid #c9d6e8;
+    border-radius: 4px;
+    background: linear-gradient(180deg, #fff, #f1f5fb);
+    color: var(--v12-brand-d, #1e59c4);
+    cursor: pointer;
+    transition: background .14s ease, border-color .14s ease;
+}
+.sql-search-btn:hover {
+    border-color: #2d6cdf;
+    background: #eaf2ff;
+}
+.sql-search-icon {
+    width: 14px;
+    height: 14px;
+}
+html.dark-mode .sql-search-row {
+    background: #1e1f24;
+    border-bottom-color: #3a3b42;
+}
+html.dark-mode .sql-search-input {
+    background: #232327;
+    border-color: #404046;
+    color: #d7dce6;
+}
+html.dark-mode .sql-search-input::placeholder { color: #7a8496; }
+html.dark-mode .sql-search-input:focus {
+    border-color: #4c89ff;
+    background: #232327;
+    box-shadow: 0 0 0 3px rgba(76, 137, 255, .15);
+}
+html.dark-mode .sql-search-label { color: #7fb0ff; }
+html.dark-mode .sql-search-btn {
+    background: #232327;
+    border-color: #404046;
+    color: #7fb0ff;
+}
+html.dark-mode .sql-search-btn:hover {
+    border-color: #4c89ff;
+    background: #2b2c31;
+}
+

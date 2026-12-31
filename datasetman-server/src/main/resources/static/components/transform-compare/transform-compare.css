@@ -808,3 +808,31 @@ transform-compare[show] {
     flex-direction: row !important;
     flex-wrap: nowrap !important;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .modal { background: #1b1c21 !important; }
+:host-context(html.dark-mode) .modal-header { border-bottom: 1px solid #26262a !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-body { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-btn { border: 1px solid #404046 !important; background: #1b1c21 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .data-table th { background: #1e1f24 !important; }
+:host-context(html.dark-mode) .data-table td { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .data-table tr:hover { background: #23242a !important; }
+:host-context(html.dark-mode) .action-btn { background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .action-btn.edit { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .modal-close { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .modal-btn:hover { color: #7fb0ff !important; }
+:host-context(html.dark-mode) .form-input { border: 1px solid #404046 !important; background: #232327 !important; color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .version-select { border: 1px solid #404046 !important; background: #232327 !important; }
+:host-context(html.dark-mode) .form-group input[type="text"],
+.form-group select,
+.form-group textarea { background: #232327 !important; }
+:host-context(html.dark-mode) .radio-custom::after { background: #16171b !important; }
+:host-context(html.dark-mode) .job-type-select,
+.data-flow-select,
+.output-target-select { background: #232327 !important; }
+:host-context(html.dark-mode) .task-row { background: #16171b !important; }
+:host-context(html.dark-mode) .task-field label { color: #c6ccd8 !important; }
+:host-context(html.dark-mode) .task-field select,
+.task-field input { background: #232327 !important; }
+:host-context(html.dark-mode) .btn-cancel { background: #232327 !important; color: #c6ccd8 !important; }
+/* DARK_MODE_SWEEP_END */

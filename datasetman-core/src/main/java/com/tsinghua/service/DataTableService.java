@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tsinghua.auth.service.DataPermissionService;
 import com.tsinghua.auth.util.AuthUtil;
 import com.tsinghua.dto.*;
+import com.tsinghua.util.CommonUtil;
 import com.tsinghua.util.ConvertUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +56,87 @@ public class DataTableService {
 
     @Autowired
     private Session iginxSession;
+
+    /**
+     * SQL 快捷查询（左侧边栏 SQL 搜索专用，不影响原数据查询接口）：
+     * 执行只读 SQL（SELECT/SHOW），将游标式结果物化为 {columns, rows, truncated}，
+     * 同时携带 IGinX 原始文本输出 printResult（等同 SessionExecuteSqlResult.print(true, "ms")），
+     * 供前端在结果无法解析成表格时兜底展示。
+     */
+    public Object querySQL(String sql) {
+        try {
+            CommonUtil.validateSql(sql);
+            // 本项目 IGinX 语法要求语句以分号结尾，输入缺分号时自动补齐
+            String normalized = sql.trim();
+            if (!normalized.endsWith(";")) {
+                sql = normalized + ";";
+            }
+            SessionExecuteSqlResult res = iginxSession.executeSql(sql);
+
+            String printResult;
+            try {
+                printResult = res.getResultInString(true, "ms");
+            } catch (Exception ex) {
+                printResult = "";
+            }
+            String parseError = res.getParseErrorMsg();
+            if (parseError != null && !parseError.isEmpty()) {
+                Map<String, Object> fail = new LinkedHashMap<>();
+                fail.put("parseable", false);
+                fail.put("printResult", printResult == null || printResult.isEmpty()
+                        ? parseError : printResult + "\n" + parseError);
+                fail.put("parseErrorMsg", parseError);
+                fail.put("sqlType", String.valueOf(res.getSqlType()));
+                return fail;
+            }
+            List<String> paths = res.getPaths() != null ? res.getPaths() : new ArrayList<>();
+            List<List<Object>> valueRows = res.getValues() != null ? res.getValues() : new ArrayList<>();
+            long[] keys = res.getKeys();
+            boolean hasKey = keys != null && keys.length > 0;
+            List<String> columns = new ArrayList<>();
+            if (hasKey) {
+                columns.add("key");
+            }
+            columns.addAll(paths);
+            final int maxRows = 1000;
+            boolean truncated = valueRows.size() > maxRows;
+            List<List<Object>> rows = new ArrayList<>();
+            for (List<Object> row : valueRows) {
+                if (rows.size() >= maxRows) {
+                    break;
+                }
+                List<Object> out = new ArrayList<>(row.size() + 1);
+                if (hasKey) {
+                    out.add(keys[rows.size()]);
+                }
+                for (Object v : row) {
+                    if (v instanceof byte[]) {
+                        out.add(ConvertUtil.isValidUtf8((byte[]) v)
+                                ? ConvertUtil.bytesToString((byte[]) v)
+                                : ConvertUtil.bytesToBase64((byte[]) v));
+                    } else {
+                        out.add(v);
+                    }
+                }
+                rows.add(out);
+            }
+            // 是否可解析成表格：无列（部分 SHOW / 空结果）时前端回退展示原始输出
+            boolean parseable = !columns.isEmpty();
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("parseable", parseable);
+            data.put("printResult", printResult == null ? "" : printResult);
+            data.put("sqlType", String.valueOf(res.getSqlType()));
+            if (parseable) {
+                data.put("columns", columns);
+                data.put("rows", rows);
+                data.put("truncated", truncated);
+            }
+            return data;
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            return e.getClass().getName() + (msg == null ? "" : (": " + msg));
+        }
+    }
 
     @Autowired
     private IginXClient iginxClient;

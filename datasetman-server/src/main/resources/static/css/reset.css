@@ -14,7 +14,7 @@ body {
     background-color: var(--bg-primary);
     color: var(--text-primary);
     margin: 0;
-    padding: 30px 0 40px 0; /* top-nav(30px) + bottom-shell(40px) */
+    padding: 40px 0 30px 0; /* top-nav(40px) + bottom-shell(30px) */
     width: 100vw;
     height: 100vh;
     overflow-y: auto;

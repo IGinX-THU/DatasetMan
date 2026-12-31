@@ -325,3 +325,7 @@
 .dark-mode .upload-icon {
     fill: #64b5f6;
 }
+
+/* DARK_MODE_SWEEP_BEGIN — 自动生成的暗色覆盖（仅配色，不动布局） */
+:host-context(html.dark-mode) .action-btn.edit { color: #7fb0ff !important; }
+/* DARK_MODE_SWEEP_END */

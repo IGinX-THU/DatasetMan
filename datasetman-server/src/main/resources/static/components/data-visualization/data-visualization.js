@@ -2289,7 +2289,8 @@ class DataVisualization extends HTMLElement {
                 top: 10,
                 textStyle: {
                     fontSize: 14,
-                    fontWeight: 'bold'
+                    fontWeight: 'bold',
+                    color: document.documentElement.classList.contains('dark-mode') ? '#cfd6e4' : '#333'
                 }
             },
             tooltip: {
@@ -2347,7 +2348,8 @@ class DataVisualization extends HTMLElement {
                 top: 40,
                 left: 'center',
                 textStyle: {
-                    fontSize: 12
+                    fontSize: 12,
+                    color: document.documentElement.classList.contains('dark-mode') ? '#cfd6e4' : '#333'
                 }
             },
             grid: {
@@ -2533,7 +2535,8 @@ class DataVisualization extends HTMLElement {
                 top: 10,
                 textStyle: {
                     fontSize: 14,
-                    fontWeight: 'bold'
+                    fontWeight: 'bold',
+                    color: document.documentElement.classList.contains('dark-mode') ? '#cfd6e4' : '#333'
                 }
             },
             tooltip: {
@@ -2737,7 +2740,8 @@ class DataVisualization extends HTMLElement {
                 top: 10,
                 textStyle: {
                     fontSize: 14,
-                    fontWeight: 'bold'
+                    fontWeight: 'bold',
+                    color: document.documentElement.classList.contains('dark-mode') ? '#cfd6e4' : '#333'
                 }
             },
             tooltip: {

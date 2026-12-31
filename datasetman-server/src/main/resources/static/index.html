@@ -9,6 +9,9 @@
     <link rel="stylesheet" href="./css/icons.css">
     <link rel="stylesheet" href="./css/main.css">
     <link rel="stylesheet" href="./css/desktop-shell.css">
+    <link rel="stylesheet" href="./css/interaction.css">
+    <link rel="stylesheet" href="./css/navicat-polish.css">
+    <link rel="stylesheet" href="./css/dark-mode-fixes.css">
     <script>
         // 页面加载前立即检查登录状态，避免先显示index.html再跳转
         (function() {
@@ -28,25 +31,8 @@
         <div class="global-loading-text">正在加载页面...</div>
     </div>
 </div>
-<!-- Desktop Application Shell (Enhancement Layer) -->
-<div class="desktop-shell-enhancement">
-    <div class="bottom-sidebar-tabs">
-        <div class="bottom-sidebar-icons left-sidebar-icons">
-            <div class="bottom-sidebar-icon left-sidebar-icon active" data-target="left" data-panel="data" title="数据资源库">
-                <span class="sidebar-tab-icon">📊</span>
-            </div>
-        </div>
-        <div class="bottom-sidebar-spacer">清华信息国家研究中心</div>
-        <div class="bottom-sidebar-icons right-sidebar-icons">
-            <div class="bottom-sidebar-icon right-sidebar-icon active" data-target="right" data-panel="dataset" title="数据集">
-                <span class="sidebar-tab-icon">📦</span>
-            </div>
-            <div class="bottom-sidebar-icon right-sidebar-icon" data-target="right" data-panel="knowledge" title="知识图谱">
-                <span class="sidebar-tab-icon">🧠</span>
-            </div>
-        </div>
-    </div>
-</div>
+<!-- 桌面应用底部状态栏（Shadow DOM 控件，替换原 emoji 状态条） -->
+<app-status-bar></app-status-bar>
 <svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
   <!-- 新增图标 - Material Design Plus -->
   <symbol id="icon-add" viewBox="0 0 24 24">
@@ -210,6 +196,7 @@
                         <ul class="submenu">
                             <li id="menu-toggle-left-sidebar">左侧边栏</li>
                             <li id="menu-toggle-right-sidebar">右侧边栏</li>
+                            <li id="menu-toggle-ribbon">功能栏</li>
                         </ul>
                     </li>
                     <li id="menu-clear-workspace">清空工作区</li>
@@ -245,9 +232,11 @@
             </span>
     </div>
     <div class="user-bar">
-        <span class="username" id="username">LUDNS</span>
-        <i class="top-icon user-avatar-icon" title="修改密码"></i>
         <i class="top-icon theme-icon" id="themeToggle" title="切换主题"></i>
+        <span class="user-identity" id="userIdentity" title="修改密码">
+            <i class="top-icon user-avatar-icon"></i>
+            <span class="username" id="username">LUDNS</span>
+        </span>
 <!--        <i class="top-icon setting-icon" title="设置"></i>-->
         <i class="top-icon logout-icon" id="logoutBtn" title="登出"></i>
     </div>
@@ -371,6 +360,16 @@
                         <option value="semi_structured">半结构化数据视图</option>
                         <option value="key_value">键值数据视图</option>
                     </select>
+                </div>
+                <div class="sql-search-row">
+                    <span class="sql-search-label" title="只读 SQL 搜索（SELECT/SHOW）">SQL</span>
+                    <input id="sqlQueryInput" class="sql-search-input" type="text" placeholder="SQL 搜索（Enter 运行，留空查询选中节点）">
+                    <button class="sql-search-btn" id="btn-sql-execute" type="button" title="运行 SQL (Enter)">
+                        <svg class="sql-search-icon" viewBox="0 0 16 16" aria-hidden="true">
+                            <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
+                            <path d="M10 10l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path>
+                        </svg>
+                    </button>
                 </div>
                 <div class="tree" id="dataSourceTree">
                     <!-- 数据源树将通过JavaScript动态加载 -->
@@ -514,7 +513,10 @@
 <script src="./components/scene-analysis/scene-analysis.js"></script>
 <script src="./lib/jszip/jszip.min.js"></script>
 <script src="./lib/docx-preview/docx-preview.min.js"></script>
+<script src="./components/app-status-bar/app-status-bar.js"></script>
 <script src="./js/desktop-shell.js"></script>
+<script src="./js/interaction.js"></script>
+<script src="./js/sql-query.js"></script>
 <script src="./js/main.js"></script>
 
 <!-- 修改密码模态框 -->

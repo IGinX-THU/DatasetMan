@@ -1,6 +1,7 @@
 class DataSourceList extends HTMLElement {
     constructor() {
         super();
+        this.attachShadow({ mode: 'open' });
         this.dataSources = [];
         this.currentPage = 1;
         this.pageSize = 10;
@@ -9,7 +10,7 @@ class DataSourceList extends HTMLElement {
     connectedCallback() {
         this.style.display = 'none'; // 默认隐藏
         
-        this.innerHTML = `
+        this.shadowRoot.innerHTML = `
             <link rel="stylesheet" href="./components/data-resource/data-source-list.css">
             <link rel="stylesheet" href="./components/common-pagination/common-pagination.css">
         `;
@@ -18,7 +19,7 @@ class DataSourceList extends HTMLElement {
         fetch('./components/data-resource/data-source-list.html')
             .then(response => response.text())
             .then(html => {
-                this.innerHTML += html;
+                this.shadowRoot.innerHTML += html;
                 this.initEventListeners();
                 // 不在初始化时加载数据，只在显示时加载
             });
@@ -26,8 +27,8 @@ class DataSourceList extends HTMLElement {
 
     initEventListeners() {
         // 工具栏按钮
-        const addDataSourceBtn = this.querySelector('#addDataSourceBtn');
-        const refreshBtn = this.querySelector('#refreshBtn');
+        const addDataSourceBtn = this.shadowRoot.querySelector('#addDataSourceBtn');
+        const refreshBtn = this.shadowRoot.querySelector('#refreshBtn');
 
         if (addDataSourceBtn) {
             addDataSourceBtn.addEventListener('click', () => {
@@ -112,7 +113,7 @@ class DataSourceList extends HTMLElement {
     }
 
     renderTable() {
-        const tbody = this.querySelector('#tableBody');
+        const tbody = this.shadowRoot.querySelector('#tableBody');
         if (!tbody) return;
 
         // 清除之前的事件监听器
