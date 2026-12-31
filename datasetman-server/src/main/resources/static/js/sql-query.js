@@ -198,6 +198,8 @@
             sql = `SELECT * FROM ${path}`;
         }
         syncSqlInputs(sql);
+        // 通知数据源管理页面记录本次查询历史（ribbons 与本页入口均会触发）
+        window.dispatchEvent(new CustomEvent('data-sql-executed', { detail: { sql } }));
 
         // 与 index.html 中 modalitySwitch 的默认选中项保持一致（文件数据视图）
         const mode = opts.mode || (document.getElementById('modalitySwitch') || {}).value || 'file_system';
