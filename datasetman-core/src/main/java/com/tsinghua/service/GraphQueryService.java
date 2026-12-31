@@ -62,6 +62,58 @@ public class GraphQueryService {
     private static final Pattern SELECT_FROM = Pattern.compile(
             "^\\s*SELECT\\s+[\\s\\S]+?\\s+FROM\\s+([`\\w.\\-]+)", Pattern.CASE_INSENSITIVE);
 
+    /** 补边/补节点 SQL 回退分块的并行查询池：会话池为多连接代理，并行提交可 3~4 倍提速 */
+    private static final int CHUNK_PARALLELISM = 4;
+    private static final java.util.concurrent.ExecutorService CHUNK_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(CHUNK_PARALLELISM, r -> {
+                Thread t = new Thread(r, "kg-chunk-query");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /**
+     * 装配结果 LRU（进程内有界缓存）：二级索引路径产出的 G6 节点/边按
+     * graphId+id 确定性可复用，相邻查询免重复组装同一批对象。
+     * 上限 10 万条（约几十 MB 内），超出按访问序淘汰。
+     */
+    private static final Map<String, Map<String, Object>> G6_NODE_CACHE = newG6LruCache();
+    private static final Map<String, Map<String, Object>> G6_EDGE_CACHE = newG6LruCache();
+
+    private static Map<String, Map<String, Object>> newG6LruCache() {
+        return java.util.Collections.synchronizedMap(
+                new LinkedHashMap<String, Map<String, Object>>(1024, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, Map<String, Object>> eldest) {
+                        return size() > 100_000;
+                    }
+                });
+    }
+
+    /** 二级索引路径的节点装配（带 LRU 复用；产物只读共享，enrich 以替换方式写回列表） */
+    private static Map<String, Object> cachedG6Node(long graphId,
+                                                    GraphSecondaryIndexService.GraphIndex idx, int row) {
+        String key = graphId + "|N|" + idx.value(idx.nodeIdDict[row]);
+        Map<String, Object> cached = G6_NODE_CACHE.get(key);
+        if (cached == null) {
+            cached = idx.g6Node(row);
+            G6_NODE_CACHE.put(key, cached);
+        }
+        return cached;
+    }
+
+    /** 二级索引路径的边装配（带 LRU 复用） */
+    private static Map<String, Object> cachedG6Edge(long graphId,
+                                                    GraphSecondaryIndexService.GraphIndex idx, int row) {
+        String key = graphId + "|E|" + idx.edgeSource(row) + "\u0000" + idx.edgeTarget(row)
+                + "\u0000" + idx.value(idx.edgeTypeDict[row]);
+        Map<String, Object> cached = G6_EDGE_CACHE.get(key);
+        if (cached == null) {
+            cached = idx.g6Edge(row);
+            G6_EDGE_CACHE.put(key, cached);
+        }
+        return cached;
+    }
+
     @Autowired
     private Session iginxSession;
 
@@ -111,6 +163,19 @@ public class GraphQueryService {
     /** 图查询缓存键：图谱名 + 图谱版本(graphId) + 查询类型 + 规范化后的 SQL */
     public static String graphQueryKey(String name, long graphId, String safeSql) {
         return name + "|" + graphId + "|query|full|" + safeSql;
+    }
+
+    /** 响应直写（fastjson2）：Map 保持插入序，字节流直出，消除 Jackson 树序列化开销 */
+    private static void writeFastJson(javax.servlet.http.HttpServletResponse response,
+                                      Object body) throws java.io.IOException {
+        byte[] bytes = com.alibaba.fastjson2.JSON.toJSONString(body)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        response.setContentType("application/json;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setContentLength(bytes.length);
+        java.io.OutputStream os = response.getOutputStream();
+        os.write(bytes);
+        os.flush();
     }
 
     private static void writeJson(javax.servlet.http.HttpServletResponse response,
@@ -253,14 +318,13 @@ public class GraphQueryService {
             throw new IllegalArgumentException("知识图谱不存在或无权访问: " + name);
         }
         String safeSql = validateAndScope(sql, graph);
-        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         // 缓存命中检查前置于主查询：命中连 IGinX 主 SQL 都不执行
         Object cached = graphQueryCacheService.get(graphQueryKey(name, graph.getId(), safeSql));
         if (cached instanceof Map) {
             Map<String, Object> hit = new LinkedHashMap<>((Map<String, Object>) cached);
             hit.put("cacheHit", true);
             hit.put("elapsedMs", System.currentTimeMillis() - start);
-            writeJson(response, mapper, com.tsinghua.model.Result.success(hit));
+            writeFastJson(response, com.tsinghua.model.Result.success(hit));
             return;
         }
         List<Map<String, Object>> records;
@@ -273,7 +337,7 @@ public class GraphQueryService {
         boolean small = records == null || records.size() <= STREAM_SCALE_THRESHOLD;
         if (small) {
             Map<String, Object> data = self.queryCached(name, graph.getId(), safeSql, records);
-            writeJson(response, mapper, com.tsinghua.model.Result.success(data));
+            writeFastJson(response, com.tsinghua.model.Result.success(data));
         } else {
             response.setContentType("application/x-ndjson;charset=UTF-8");
             response.setHeader("Cache-Control", "no-cache");
@@ -1178,7 +1242,7 @@ public class GraphQueryService {
             }
             List<Long> keys = new ArrayList<>();
             for (int row = hit.nextSetBit(0); row >= 0 && edges.size() < cap; row = hit.nextSetBit(row + 1)) {
-                edges.add(idx.g6Edge(row));
+                edges.add(cachedG6Edge(graph.getId(), idx, row));
                 keys.add(idx.edgeKeys[row]);
             }
             if (edges.size() <= PROPERTY_ENRICH_LIMIT) {
@@ -1186,15 +1250,29 @@ public class GraphQueryService {
             }
             return edges;
         }
-        for (List<String> chunk : chunks(nodeIds, IN_CHUNK_SIZE)) {
+        // 回退路径：IN 分块并行查询（会话池多连接并行，替代原先串行逐块全表扫描）
+        List<List<String>> chunkList = chunks(nodeIds, IN_CHUNK_SIZE);
+        List<java.util.concurrent.Future<List<Map<String, Object>>>> futures = new ArrayList<>();
+        for (List<String> chunk : chunkList) {
+            futures.add(CHUNK_POOL.submit(() -> {
+                String inList = buildInList(chunk);
+                String sql = "SELECT * FROM " + edgePath + " WHERE " + meta.sourceColumn + " IN (" + inList + ")"
+                        + " OR " + meta.targetColumn + " IN (" + inList + ") LIMIT " + cap + ";";
+                List<Map<String, Object>> out = new ArrayList<>();
+                for (Map<String, Object> record : executeRecords(sql)) {
+                    out.add(toG6Edge(record, edgePath, meta));
+                }
+                return out;
+            }));
+        }
+        for (java.util.concurrent.Future<List<Map<String, Object>>> f : futures) {
+            try {
+                edges.addAll(f.get());
+            } catch (Exception e) {
+                log.warn("补边分块查询失败（跳过该分块）: {}", e.getMessage());
+            }
             if (edges.size() >= cap) {
                 break;
-            }
-            String inList = buildInList(chunk);
-            String sql = "SELECT * FROM " + edgePath + " WHERE " + meta.sourceColumn + " IN (" + inList + ")"
-                    + " OR " + meta.targetColumn + " IN (" + inList + ") LIMIT " + cap + ";";
-            for (Map<String, Object> record : executeRecords(sql)) {
-                edges.add(toG6Edge(record, edgePath, meta));
             }
         }
         // 去重（同一条边可能在多个分块里出现）
@@ -1222,7 +1300,7 @@ public class GraphQueryService {
             }
             List<Long> keys = new ArrayList<>();
             for (int row = hit.nextSetBit(0); row >= 0 && nodes.size() < cap; row = hit.nextSetBit(row + 1)) {
-                nodes.add(idx.g6Node(row));
+                nodes.add(cachedG6Node(graph.getId(), idx, row));
                 keys.add(idx.nodeKeys[row]);
             }
             if (nodes.size() <= PROPERTY_ENRICH_LIMIT) {
@@ -1230,18 +1308,31 @@ public class GraphQueryService {
             }
             return nodes;
         }
+        // 回退路径：IN 分块并行查询（替代原先串行逐块全表扫描）
         Set<String> added = new HashSet<>();
-        for (List<String> chunk : chunks(nodeIds, IN_CHUNK_SIZE)) {
-            if (nodes.size() >= cap) {
-                break;
-            }
-            String sql = "SELECT * FROM " + nodePath + " WHERE " + meta.idColumn + " IN ("
-                    + buildInList(chunk) + ") LIMIT " + cap + ";";
-            for (Map<String, Object> record : executeRecords(sql)) {
-                String id = cellValue(record, nodePath, meta.idColumn);
-                if (id != null && added.add(id) && nodes.size() < cap) {
-                    nodes.add(toG6Node(record, nodePath, meta));
+        List<List<String>> chunkList = chunks(nodeIds, IN_CHUNK_SIZE);
+        List<java.util.concurrent.Future<List<Map<String, Object>>>> futures = new ArrayList<>();
+        for (List<String> chunk : chunkList) {
+            futures.add(CHUNK_POOL.submit(() -> {
+                String sql = "SELECT * FROM " + nodePath + " WHERE " + meta.idColumn + " IN ("
+                        + buildInList(chunk) + ") LIMIT " + cap + ";";
+                List<Map<String, Object>> out = new ArrayList<>();
+                for (Map<String, Object> record : executeRecords(sql)) {
+                    out.add(toG6Node(record, nodePath, meta));
                 }
+                return out;
+            }));
+        }
+        for (java.util.concurrent.Future<List<Map<String, Object>>> f : futures) {
+            try {
+                for (Map<String, Object> record : f.get()) {
+                    String id = cellValue(record, nodePath, meta.idColumn);
+                    if (id != null && added.add(id) && nodes.size() < cap) {
+                        nodes.add(record);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("补节点分块查询失败（跳过该分块）: {}", e.getMessage());
             }
         }
         return nodes;

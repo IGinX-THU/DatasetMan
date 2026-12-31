@@ -4,7 +4,11 @@ import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import com.tsinghua.entity.KnowledgeGraphEntity;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.context.event.EventListener;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedInputStream;
@@ -83,7 +87,9 @@ public class GraphSecondaryIndexService {
     }
 
     /**
-     * 获取就绪索引；若尚未建立/正在建立则返回 null，调用方回退到原 SQL 扫描路径。
+     * 获取就绪索引；若尚未建立/正在建立则立即返回 null，调用方回退到原 SQL 扫描路径。
+     * 磁盘加载与全量构建均在后台线程完成，绝不阻塞请求线程（1000 万边索引磁盘加载
+     * 曾实测占用请求线程约 9 秒，是图查询首查慢的主要原因之一）。
      *
      * @param force true 时强制重建（忽略磁盘缓存）
      */
@@ -109,15 +115,106 @@ public class GraphSecondaryIndexService {
         if (prev != null) {
             return prev.status == GraphIndex.READY ? prev : null;
         }
-        GraphIndex disk = loadFromDisk(key, graph.getId());
-        if (disk != null) {
-            indexes.put(key, disk);
-            return disk;
-        }
         created.status = GraphIndex.BUILDING;
-        buildPool.execute(() -> buildIndex(graph, created));
+        buildPool.execute(() -> loadOrBuildAsync(key, graph, created));
         return null;
     }
+
+    /** 后台任务：优先从磁盘加载；无磁盘缓存时执行全量构建（两者都不占用请求线程） */
+    private void loadOrBuildAsync(String key, KnowledgeGraphEntity graph, GraphIndex created) {
+        try {
+            GraphIndex disk = loadFromDisk(key, graph.getId());
+            if (disk != null) {
+                indexes.put(key, disk);
+                return;
+            }
+            buildIndex(graph, created);
+        } catch (Exception e) {
+            created.status = GraphIndex.FAILED;
+            created.error = e.getMessage();
+            log.warn("图谱二级索引后台加载/构建失败: key={}, err={}", key, e.getMessage());
+        }
+    }
+
+    /**
+     * 启动期预加载：应用就绪后，对已落盘的图谱二级索引逐个后台加载（磁盘缓存优先，
+     * 未落盘的图谱不预构建，首次查询时再按需异步构建），消除首查的磁盘加载等待。
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void preloadIndexesOnStartup() {
+        try {
+            KnowledgeGraphService kgService = lazyKgService();
+            if (kgService == null) {
+                return;
+            }
+            com.tsinghua.dto.KnowledgeGraphQueryRequest request = new com.tsinghua.dto.KnowledgeGraphQueryRequest();
+            request.setPageNum(1);
+            request.setPageSize(1000);
+            List<KnowledgeGraphEntity> graphs = kgService.queryGraphs(request);
+            if (graphs == null || graphs.isEmpty()) {
+                return;
+            }
+            int scheduled = 0;
+            for (KnowledgeGraphEntity graph : graphs) {
+                if (preloadFromDiskAsync(graph)) {
+                    scheduled++;
+                }
+            }
+            if (scheduled > 0) {
+                log.info("启动期二级索引预加载已排队: {} 个图谱（仅磁盘缓存，后台线程执行）", scheduled);
+            }
+        } catch (Exception e) {
+            log.warn("启动期二级索引预加载失败（不影响功能，首次查询仍可按需加载）: {}", e.getMessage());
+        }
+    }
+
+    /** 尝试后台预加载单个图谱的磁盘索引；返回 true 表示已排队 */
+    public boolean preloadFromDiskAsync(KnowledgeGraphEntity graph) {
+        if (graph == null || graph.getName() == null || graph.getId() == null) {
+            return false;
+        }
+        long edges = graph.getEdgeCount() == null ? 0L : graph.getEdgeCount();
+        if (edges > MAX_AUTO_INDEX_EDGES) {
+            return false;
+        }
+        String key = cacheKey(graph);
+        if (indexes.containsKey(key)) {
+            return false;
+        }
+        if (!Files.exists(indexFile(key))) {
+            return false;
+        }
+        GraphIndex created = new GraphIndex(graph.getName(), graph.getId(), key);
+        GraphIndex prev = indexes.putIfAbsent(key, created);
+        if (prev != null) {
+            return false;
+        }
+        created.status = GraphIndex.BUILDING;
+        buildPool.execute(() -> {
+            try {
+                GraphIndex disk = loadFromDisk(key, graph.getId());
+                if (disk != null) {
+                    indexes.put(key, disk);
+                } else {
+                    // 无磁盘缓存：不预构建，占位释放，首次查询再按需触发
+                    indexes.remove(key);
+                }
+            } catch (Exception e) {
+                indexes.remove(key);
+                log.warn("启动期二级索引预加载失败: key={}, err={}", key, e.getMessage());
+            }
+        });
+        return true;
+    }
+
+    /** 懒加载 KnowledgeGraphService（避免与该服务的循环依赖） */
+    private KnowledgeGraphService lazyKgService() {
+        return lazyKnowledgeGraphService;
+    }
+
+    @Lazy
+    @Autowired
+    private KnowledgeGraphService lazyKnowledgeGraphService;
 
     /** 仅查询状态，不触发构建 */
     public GraphIndex getIfReady(KnowledgeGraphEntity graph) {
