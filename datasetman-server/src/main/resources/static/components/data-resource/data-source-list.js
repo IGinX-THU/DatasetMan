@@ -1,10 +1,40 @@
 class DataSourceList extends HTMLElement {
+    static get HISTORY_KEY() { return 'ds_entry_history_v1'; }
+    static get SAVED_KEY() { return 'ds_entry_saved_v1'; }
+
     constructor() {
         super();
         this.attachShadow({ mode: 'open' });
         this.dataSources = [];
         this.currentPage = 1;
         this.pageSize = 10;
+        this.queryHistory = this.loadStore(DataSourceList.HISTORY_KEY);
+        this.savedQueries = this.loadStore(DataSourceList.SAVED_KEY);
+        this.historyCursor = -1;
+        // 记录从本页或 ribbon 执行的 SQL（sql-query.js 发出 data-sql-executed 事件）
+        window.addEventListener('data-sql-executed', (e) => this.recordHistory(e.detail?.sql));
+    }
+
+    loadStore(key) {
+        try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return Array.isArray(v) ? v : []; }
+        catch (e) { return []; }
+    }
+
+    saveStore(key, arr) {
+        try { localStorage.setItem(key, JSON.stringify(arr.slice(0, 50))); } catch (e) { /* 忽略 */ }
+    }
+
+    esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    recordHistory(sql) {
+        if (!sql) return;
+        this.queryHistory = [sql, ...this.queryHistory.filter(s => s !== sql)].slice(0, 50);
+        this.saveStore(DataSourceList.HISTORY_KEY, this.queryHistory);
+        this.historyCursor = -1;
     }
 
     connectedCallback() {
@@ -43,7 +73,7 @@ class DataSourceList extends HTMLElement {
             });
         }
 
-        // SQL 查询栏：与左侧 SQL 搜索共用 sql-query.js 执行链路
+        // SQL 查询栏：与 ribbon SQL 输入共用 sql-query.js 执行链路
         const sqlInput = this.shadowRoot.querySelector('#dsSqlQueryInput');
         const sqlBtn = this.shadowRoot.querySelector('#dsSqlExecuteBtn');
         const modalitySelect = this.shadowRoot.querySelector('#dsModalitySwitch');
@@ -61,6 +91,13 @@ class DataSourceList extends HTMLElement {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     runSql();
+                } else if (e.key === 'ArrowUp' && !sqlInput.value.includes('\n') && this.historyCursor < this.queryHistory.length - 1) {
+                    e.preventDefault();
+                    sqlInput.value = this.queryHistory[++this.historyCursor];
+                } else if (e.key === 'ArrowDown' && this.historyCursor >= 0) {
+                    e.preventDefault();
+                    this.historyCursor--;
+                    sqlInput.value = this.historyCursor >= 0 ? this.queryHistory[this.historyCursor] : '';
                 }
             });
         }
@@ -71,6 +108,86 @@ class DataSourceList extends HTMLElement {
                 }
             });
         }
+        // 查询历史 / 收藏菜单（与知识图谱查询页同款交互）
+        const menuBtn = this.shadowRoot.querySelector('#queryMenuBtn');
+        if (menuBtn) {
+            menuBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const pop = this.shadowRoot.querySelector('#queryMenuPop');
+                if (!pop) return;
+                const open = pop.classList.toggle('open');
+                if (open) this.renderQueryMenu();
+            });
+        }
+        if (!this._menuDocBound) {
+            this._menuDocBound = true;
+            document.addEventListener('click', () => {
+                this.shadowRoot.querySelector('#queryMenuPop')?.classList.remove('open');
+            });
+        }
+    }
+
+    /** 渲染历史/收藏弹层：点击条目回填查询框（不自动执行），支持清空历史与收藏当前 SQL */
+    renderQueryMenu() {
+        const pop = this.shadowRoot.querySelector('#queryMenuPop');
+        if (!pop) return;
+        const esc = (s) => this.esc(String(s == null ? '' : s).replace(/\s+/g, ' '));
+        const hist = this.queryHistory.slice(0, 12).map((s, i) =>
+            `<div class="ds-menu-item" data-h="${i}" title="${esc(s)}">${esc(s)}</div>`).join('')
+            || '<div class="ds-menu-empty">暂无历史（运行过的查询会自动记录）</div>';
+        const saved = this.savedQueries.slice(0, 12).map((s, i) =>
+            `<div class="ds-menu-item" data-s="${i}" title="${esc(s)}">`
+            + `<span class="ds-menu-sql">★ ${esc(s)}</span>`
+            + `<button type="button" class="ds-menu-del" data-unsave="${i}" title="取消收藏">×</button></div>`).join('')
+            || '<div class="ds-menu-empty">暂无收藏（可收藏当前输入的 SQL）</div>';
+        pop.innerHTML = '<div class="ds-menu-head"><span>查询历史</span><button type="button" class="ds-menu-btn" data-clear="h">清空</button></div>'
+            + hist
+            + '<div class="ds-menu-head"><span>收藏查询</span><span class="ds-menu-head-actions">'
+            + '<button type="button" class="ds-menu-btn" data-save="1">☆ 收藏当前 SQL</button>'
+            + '<button type="button" class="ds-menu-btn" data-clear="s">清空</button></span></div>'
+            + saved;
+        pop.querySelectorAll('[data-h]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const editor = this.shadowRoot.querySelector('#dsSqlQueryInput');
+            if (editor) { editor.value = this.queryHistory[Number(el.dataset.h)]; editor.focus(); }
+            pop.classList.remove('open');
+        }));
+        pop.querySelectorAll('[data-s]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const editor = this.shadowRoot.querySelector('#dsSqlQueryInput');
+            if (editor) { editor.value = this.savedQueries[Number(el.dataset.s)]; editor.focus(); }
+            pop.classList.remove('open');
+        }));
+        pop.querySelectorAll('[data-unsave]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.savedQueries.splice(Number(el.dataset.unsave), 1);
+            this.saveStore(DataSourceList.SAVED_KEY, this.savedQueries);
+            this.renderQueryMenu();
+        }));
+        pop.querySelector('[data-clear="h"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.queryHistory = [];
+            this.saveStore(DataSourceList.HISTORY_KEY, []);
+            this.historyCursor = -1;
+            this.renderQueryMenu();
+        });
+        pop.querySelector('[data-clear="s"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.savedQueries = [];
+            this.saveStore(DataSourceList.SAVED_KEY, []);
+            this.renderQueryMenu();
+        });
+        pop.querySelector('[data-save="1"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const editor = this.shadowRoot.querySelector('#dsSqlQueryInput');
+            const sql = (editor?.value || '').trim();
+            if (!sql) { window.showToast?.('请先在查询框输入要收藏的 SQL', 'warning'); return; }
+            if (!this.savedQueries.includes(sql)) {
+                this.savedQueries.unshift(sql);
+                this.saveStore(DataSourceList.SAVED_KEY, this.savedQueries);
+            }
+            this.renderQueryMenu();
+        });
     }
 
     async loadDataSources() {

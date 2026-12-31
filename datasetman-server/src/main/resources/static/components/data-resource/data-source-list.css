@@ -41,7 +41,41 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    position: relative;
 }
+/* 查询历史 / 收藏菜单（与知识图谱查询页同款交互） */
+.ds-menu-btn {
+    border: none; background: none; font-size: 11px;
+    color: #4c89ff; cursor: pointer; flex-shrink: 0; white-space: nowrap;
+}
+.ds-menu-btn:hover { text-decoration: underline; }
+.ds-menu-pop {
+    position: absolute; right: 16px; top: 100%; z-index: 60;
+    width: 460px; max-height: 260px; overflow: auto;
+    background: #fff; border: 1px solid #dfe5ee; border-radius: 5px;
+    box-shadow: 0 6px 20px rgba(0,0,0,.12); display: none;
+}
+.ds-menu-pop.open { display: block; }
+.ds-menu-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; background: #f1f5f9; font-size: 11px;
+    font-weight: 600; color: #475569;
+}
+.ds-menu-head-actions { display: flex; align-items: center; gap: 10px; }
+.ds-menu-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; font-size: 11px; cursor: pointer;
+    font-family: Consolas, Monaco, monospace; color: #334155;
+    border-bottom: 1px solid #f1f5f9;
+}
+.ds-menu-item:hover { background: #eef4ff; color: #2c62c7; }
+.ds-menu-sql { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-menu-del {
+    flex-shrink: 0; border: none; background: none; padding: 0 4px;
+    font-size: 13px; line-height: 1; color: #9aa4b2; cursor: pointer;
+}
+.ds-menu-del:hover { color: #e8684a; }
+.ds-menu-empty { padding: 10px; font-size: 11px; color: #9aa4b2; }
 .ds-query-label, .ds-view-label {
     flex-shrink: 0;
     font-size: 12px;
@@ -205,4 +239,9 @@
 :host-context(html.dark-mode) .ds-query textarea,
 :host-context(html.dark-mode) .ds-select { background: #232327; border-color: #404040; color: #e0e0e0; }
 :host-context(html.dark-mode) .ds-query textarea:focus { border-color: #4c89ff; }
+:host-context(html.dark-mode) .ds-menu-pop { background: #232327; border-color: #3a3b42; }
+:host-context(html.dark-mode) .ds-menu-head { background: #1e1f24; color: #c6ccd8; }
+:host-context(html.dark-mode) .ds-menu-item { color: #c6ccd8; border-bottom-color: #2f3036; }
+:host-context(html.dark-mode) .ds-menu-item:hover { background: #2b3342; color: #8ab4ff; }
+:host-context(html.dark-mode) .ds-menu-empty { color: #888f9d; }
 /* DARK_MODE_SWEEP_END */

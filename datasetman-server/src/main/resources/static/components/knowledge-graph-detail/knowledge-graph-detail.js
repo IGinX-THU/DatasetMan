@@ -286,13 +286,20 @@ class KnowledgeGraphDetail extends HTMLElement {
                     padding: 7px 10px; background: #f1f5f9; font-size: 11px;
                     font-weight: 600; color: #475569;
                 }
+                .query-menu-head-actions { display: flex; align-items: center; gap: 10px; }
                 .query-menu-item {
+                    display: flex; align-items: center; gap: 8px;
                     padding: 6px 10px; font-size: 11px; cursor: pointer;
                     font-family: Consolas, Monaco, monospace; color: #334155;
                     border-bottom: 1px solid #f1f5f9;
-                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                 }
                 .query-menu-item:hover { background: #eef4ff; color: #2c62c7; }
+                .query-menu-sql { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                .query-menu-del {
+                    flex-shrink: 0; border: none; background: none; padding: 0 4px;
+                    font-size: 13px; line-height: 1; color: #9aa4b2; cursor: pointer;
+                }
+                .query-menu-del:hover { color: #e8684a; }
                 .query-menu-empty { padding: 10px; font-size: 11px; color: #9aa4b2; }
 
                 .query-mode-select {
@@ -1903,11 +1910,15 @@ class KnowledgeGraphDetail extends HTMLElement {
             `<div class="query-menu-item" data-h="${i}" title="${esc(s)}">${esc(s)}</div>`).join('')
             || '<div class="query-menu-empty">暂无历史</div>';
         const saved = this.savedQueries.slice(0, 12).map((s, i) =>
-            `<div class="query-menu-item" data-s="${i}" title="${esc(s)}">★ ${esc(s)}</div>`).join('')
+            `<div class="query-menu-item" data-s="${i}" title="${esc(s)}">`
+            + `<span class="query-menu-sql">★ ${esc(s)}</span>`
+            + `<button type="button" class="query-menu-del" data-unsave="${i}" title="取消收藏">×</button></div>`).join('')
             || '<div class="query-menu-empty">暂无收藏</div>';
         pop.innerHTML = '<div class="query-menu-head"><span>查询历史</span><button type="button" class="query-menu-btn" data-clear="h">清空</button></div>'
             + hist
-            + '<div class="query-menu-head"><span>收藏查询</span><button type="button" class="query-menu-btn" data-save="1">☆ 收藏当前 SQL</button></div>'
+            + '<div class="query-menu-head"><span>收藏查询</span><span class="query-menu-head-actions">'
+            + '<button type="button" class="query-menu-btn" data-save="1">☆ 收藏当前 SQL</button>'
+            + '<button type="button" class="query-menu-btn" data-clear="s">清空</button></span></div>'
             + saved;
         pop.querySelectorAll('[data-h]').forEach(el => el.addEventListener('click', () => {
             const editor = this.shadowRoot.querySelector('#querySql');
@@ -1919,9 +1930,22 @@ class KnowledgeGraphDetail extends HTMLElement {
             if (editor) editor.value = this.savedQueries[Number(el.dataset.s)];
             pop.classList.remove('open');
         }));
-        pop.querySelector('[data-clear="h"]')?.addEventListener('click', () => {
+        pop.querySelectorAll('[data-unsave]').forEach(el => el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.savedQueries.splice(Number(el.dataset.unsave), 1);
+            this.saveQueryStore('kg_detail_saved_v1', this.savedQueries);
+            this.renderQueryMenu();
+        }));
+        pop.querySelector('[data-clear="h"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
             this.queryHistory = [];
             this.saveQueryStore('kg_detail_history_v1', []);
+            this.renderQueryMenu();
+        });
+        pop.querySelector('[data-clear="s"]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.savedQueries = [];
+            this.saveQueryStore('kg_detail_saved_v1', []);
             this.renderQueryMenu();
         });
         pop.querySelector('[data-save="1"]')?.addEventListener('click', () => {
