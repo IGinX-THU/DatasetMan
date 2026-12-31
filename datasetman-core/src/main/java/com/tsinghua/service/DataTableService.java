@@ -52,6 +52,16 @@ public class DataTableService {
 
     private static final String KEY = "key";
 
+    /** 文件视图可识别的文件扩展名（与前端 file-system-browser.js 保持一致） */
+    private static final Set<String> FILE_EXTENSIONS = new HashSet<>(Arrays.asList(
+            "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "svg", "ico",
+            "mp4", "avi", "mov", "mkv", "webm", "flv", "wmv",
+            "mp3", "wav", "ogg", "flac", "aac", "m4a",
+            "txt", "csv", "json", "xml", "html", "htm", "md", "log", "css", "js", "java", "py", "sql",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "dxf", "stl", "msh", "pmdb", "prt", "step", "stp", "iges", "igs"
+    ));
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
@@ -147,9 +157,10 @@ public class DataTableService {
     public TableDto queryData(DataQueryRequest request) {
         List<String> columns = new ArrayList<>();
         List<Map<String, Object>> resultSet = new ArrayList<>();
+        IginXTable table = null;
 
         try {
-            IginXTable table = queryIginXTable(request);
+            table = queryIginXTable(request);
 
             IginXHeader header = table.getHeader();
             if (header.hasTimestamp()) {
@@ -204,7 +215,8 @@ public class DataTableService {
             return queryDataBySql(request);
         }
 
-        return new TableDto(columns, resultSet);
+        // Client 方式无 session：按 IGinXTable 原始二维表结构逐行打印成文本（表头+数据行）
+        return new TableDto(columns, resultSet, ConvertUtil.formatIginXTable(table));
     }
 
     /** 当Client方式查询失败时，使用SQL方式作为fallback */
@@ -225,6 +237,8 @@ public class DataTableService {
             }
             
             // 提取时间参数（默认值与Client方式queryIginXTable保持一致，endKey按timePrecision换算单位）
+            // 未传 startTime/endTime 时不在 SQL 里筛选 key（查询全量）
+            boolean hasKeyRange = request.getStartTime() != null || request.getEndTime() != null;
             long startKey = Optional.ofNullable(request.getStartTime()).orElse(0L);
             long endKey = Optional.ofNullable(request.getEndTime()).orElse(calculateMaxTime(request.getTimePrecision()));
             long precision = request.getPrecision();
@@ -240,10 +254,13 @@ public class DataTableService {
             
             // 构建SQL
             String sql;
-            if (request.getAggregateType() == null || AggregateType.findByValue(request.getAggregateType()) == null) {
-                // SimpleQuery模式：SELECT suffixPath1, suffixPath2 FROM prefix WHERE key >= startKey AND key <= endKey
+            boolean useAggregate = hasKeyRange
+                    && request.getAggregateType() != null
+                    && AggregateType.findByValue(request.getAggregateType()) != null;
+            if (!useAggregate) {
+                // SimpleQuery模式：SELECT suffixPath1, suffixPath2 FROM prefix [WHERE ...]
                 String selectClause = String.join(", ", suffixPaths);
-                String whereClause = String.format(" WHERE key >= %d AND key <= %d", startKey, endKey);
+                String whereClause = hasKeyRange ? String.format(" WHERE key >= %d AND key <= %d", startKey, endKey) : "";
                 sql = String.format("SELECT %s FROM %s%s;", selectClause, tablePrefix, whereClause);
             } else {
                 // DownsampleQuery模式：SELECT aggregate(suffixPath) FROM prefix WHERE key >= startKey AND key <= endKey OVER WINDOW (SIZE precision IN [startKey, endKey])
@@ -297,10 +314,17 @@ public class DataTableService {
             }
             columns.addAll(header);
             
-            return new TableDto(columns, records);
+            // SQL 方式有 session，原始文本输出取 IGinX print
+            String printResult;
+            try {
+                printResult = res.getResultInString(true, "ms");
+            } catch (Exception ex) {
+                printResult = records.toString();
+            }
+            return new TableDto(columns, records, printResult == null ? records.toString() : printResult);
         } catch (Exception e) {
             log.error("SQL方式查询也失败", e);
-            return new TableDto(new ArrayList<>(), new ArrayList<>());
+            return new TableDto(new ArrayList<>(), new ArrayList<>(), "");
         }
     }
 
@@ -624,7 +648,33 @@ public class DataTableService {
             response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate");
             response.setHeader(HttpHeaders.PRAGMA, "no-cache");
             response.setHeader(HttpHeaders.EXPIRES, "0");
-            streamFileBytes(request.getPaths(), response.getOutputStream());
+            // 先按路径末段扩展名判断是否为真文件：文件路径形如 file_system.fs.video.zkfdv4.mp4，
+            // 末段是扩展名；而测点/普通列路径末段是列名（如 ENGINE_NO、FAULT_DATE），
+            // 它们的值在 IGinX 里也是 byte[]，不能再被误当文件字节返回。
+            boolean looksLikeFile = looksLikeFileData(request.getPaths());
+            boolean hasFileData = looksLikeFile && streamFileBytes(request.getPaths(), response.getOutputStream());
+            if (!hasFileData) {
+                // 路径不是文件，或 Client 方式没取到任何 byte[] chunk：
+                // 直接复用 queryData（Client 查 + 原始二维表格式化 + SQL 兜底），拿其 printResult
+                // 转成二进制流返回（响应标记 text/plain，前端按文本预览）。
+                log.info("非文件数据（looksLikeFile={}），回退 queryData 取 print, paths: {}", looksLikeFile, request.getPaths());
+                String printResult;
+                try {
+                    printResult = queryData(request).getPrintResult();
+                } catch (Exception ex) {
+                    log.error("print 回退查询失败", ex);
+                    printResult = "查询失败: " + ex.getMessage();
+                }
+                if (printResult == null) {
+                    printResult = "";
+                }
+                byte[] printBytes = printResult.getBytes(StandardCharsets.UTF_8);
+                response.setHeader("X-Query-Fallback", "print");
+                response.setContentType("text/plain;charset=UTF-8");
+                response.getOutputStream().write(printBytes);
+                response.getOutputStream().flush();
+                log.info("print 回退输出完成，字节数: {}", printBytes.length);
+            }
         } catch (IOException e) {
             log.error("流式查询失败", e);
             throw new RuntimeException("流式查询失败: " + e.getMessage(), e);
@@ -641,9 +691,38 @@ public class DataTableService {
     }
 
     /**
-     * 文件数据视图同款查询：SimpleQuery 流式取出 byte[] chunk，按顺序写入输出流。
+     * 判断是否为文件数据路径：最后一个路径段是已知文件扩展名。
+     * 真文件路径形如 file_system.fs.video.zkfdv4.mp4（末段 mp4）或带 \ 分隔的 mp4，
+     * 而普通测点路径末段是列名（ENGINE_NO、FAULT_DATE 等），不在扩展名集合内。
+     * 多个路径时，只要有一个是文件扩展名即视为文件查询。
      */
-    public void streamFileBytes(Collection<String> paths, OutputStream outputStream) {
+    private boolean looksLikeFileData(Collection<String> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return false;
+        }
+        for (String path : paths) {
+            if (path == null || path.isEmpty()) {
+                continue;
+            }
+            // 统一分隔符，取最后一段
+            String normalized = path.replace('\\', '/').replace('.', '/');
+            String[] segments = normalized.split("/");
+            if (segments.length == 0) {
+                continue;
+            }
+            String last = segments[segments.length - 1].trim().toLowerCase(Locale.ROOT);
+            if (FILE_EXTENSIONS.contains(last)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 文件数据视图同款查询：SimpleQuery 流式取出 byte[] chunk，按顺序写入输出流。
+     * @return 是否真正取到了文件数据（byte[] chunk）
+     */
+    public boolean streamFileBytes(Collection<String> paths, OutputStream outputStream) {
         QueryClient queryClient = iginxClient.getQueryClient();
         Set<String> measurementPaths = new HashSet<>(paths);
         long startKey = 0L;
@@ -687,8 +766,8 @@ public class DataTableService {
 
         consumerThread.start();
 
+        final long[] writtenBytes = {0};
         try {
-            final long[] writtenBytes = {0};
             byte[] data;
             while (true) {
                 data = queue.poll(1, java.util.concurrent.TimeUnit.SECONDS);
@@ -711,6 +790,8 @@ public class DataTableService {
             log.error("写入文件字节失败", e);
             throw new RuntimeException("文件数据读取失败: " + e.getMessage(), e);
         }
+        // 是否真正取到了文件数据（byte[] chunk）；没取到时调用方回退到 session print
+        return writtenBytes[0] > 0;
     }
 
 }
