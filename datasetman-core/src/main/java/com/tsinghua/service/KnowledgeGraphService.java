@@ -296,13 +296,24 @@ public class KnowledgeGraphService {
                     name, nodesPath, nodeFileSize, edgesPath, edgeFileSize);
 
             final long globalTotal = nodeFileSize + edgeFileSize;
-            Long nodeCount = dataTableService.importCsvFile(
-                    nodesPath, nodePath, nodesPath.getFileName().toString(), owner, null,
-                    (stage, done, total) -> sink.update("节点表 " + stage, Math.min(done, nodeFileSize), globalTotal));
-            Long edgeCount = dataTableService.importCsvFile(
-                    edgesPath, edgePath, edgesPath.getFileName().toString(), owner, null,
-                    (stage, done, total) -> sink.update("边表 " + stage,
-                            nodeFileSize + Math.min(done, edgeFileSize), globalTotal));
+            // 路径导入与分片上传走同一套空值归一化：IGinX 按首非空值推断列类型，
+            // 数字列出现空单元格会触发 parseLong("") 使 LOAD DATA 失败。
+            Path importNodesPath = normalizeCsvNulls(nodesPath);
+            Path importEdgesPath = normalizeCsvNulls(edgesPath);
+            Long nodeCount;
+            Long edgeCount;
+            try {
+                nodeCount = dataTableService.importCsvFile(
+                        importNodesPath, nodePath, nodesPath.getFileName().toString(), owner, null,
+                        (stage, done, total) -> sink.update("节点表 " + stage, Math.min(done, nodeFileSize), globalTotal));
+                edgeCount = dataTableService.importCsvFile(
+                        importEdgesPath, edgePath, edgesPath.getFileName().toString(), owner, null,
+                        (stage, done, total) -> sink.update("边表 " + stage,
+                                nodeFileSize + Math.min(done, edgeFileSize), globalTotal));
+            } finally {
+                Files.deleteIfExists(importNodesPath);
+                Files.deleteIfExists(importEdgesPath);
+            }
             sink.update("写入图谱元信息", globalTotal, globalTotal);
 
             NodeTableMeta nodeMeta = resolveNodeMeta(nodeHeader);
@@ -1468,6 +1479,13 @@ public class KnowledgeGraphService {
     /**
      * 可指定点/边扫描量的流式全量视图，用于获取量-耗时基准测试。
      */
+    /** 全量视图双表并行查询线程池（会话池已支持多连接并行，单独串行是浪费） */
+    private static final ExecutorService FULL_VIEW_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "kg-full-view-query");
+        t.setDaemon(true);
+        return t;
+    });
+
     public byte[] getGraphDataFullStreaming(String name, int nodeLimit, int edgeLimit) {
         KnowledgeGraphEntity graph = queryByName(name);
         if (graph == null) {
@@ -1476,12 +1494,29 @@ public class KnowledgeGraphService {
         NodeTableMeta nodeMeta = NodeTableMeta.fromJson(graph.getNodeColumns());
         EdgeTableMeta edgeMeta = EdgeTableMeta.fromJson(graph.getEdgeColumns());
 
-        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult nodesRes = executeQuery(
-                graph.getNodePath(), nodeLimit);
-        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult edgesRes = executeQuery(
-                graph.getEdgePath(), edgeLimit);
-        log.info("流式全量视图 name={}, nodes={} 行, edges={} 行",
-                name, nodesRes.getValues().size(), edgesRes.getValues().size());
+        // 显式列裁剪 + 点/边双表并行：IGinX 会话池支持多连接并行查询，
+        // 串行两次大表查询会把耗时简单相加；显式列名比 SELECT * 少读无效列。
+        long tQueryStart = System.currentTimeMillis();
+        java.util.concurrent.Future<cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult> nodeFuture =
+                FULL_VIEW_POOL.submit(() -> executeQueryColumns(graph.getNodePath(), nodeMeta.columns, nodeLimit));
+        java.util.concurrent.Future<cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult> edgeFuture =
+                FULL_VIEW_POOL.submit(() -> edgeMeta == null ? null
+                        : executeQueryColumns(graph.getEdgePath(), edgeMeta.columns, edgeLimit));
+        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult nodesRes;
+        cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult edgesRes;
+        try {
+            nodesRes = nodeFuture.get();
+            edgesRes = edgeFuture.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("全量视图查询被中断", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new RuntimeException("全量视图查询失败: " + e.getCause().getMessage(), e.getCause());
+        }
+        long tSqlDone = System.currentTimeMillis();
+        log.info("流式全量视图 name={}, nodes={} 行, edges={} 行, sqlMs={}",
+                name, nodesRes.getValues().size(), edgesRes.getValues() == null ? 0 : edgesRes.getValues().size(),
+                tSqlDone - tQueryStart);
 
         // 列索引映射：IGinX 返回的列名可能是全路径形态，按「最后一段 + 规范化」匹配目标列
         Map<String, Integer> nodeIdx = buildColumnIndex(nodesRes.getPaths(), nodeMeta.columns, nodeMeta.idColumn, nodeMeta.labelColumn);
@@ -1589,7 +1624,10 @@ public class KnowledgeGraphService {
         w.endArray();
         w.endObject();
         w.endObject();
-        return w.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] body = w.toString().getBytes(StandardCharsets.UTF_8);
+        log.info("流式全量视图完成 name={}, sqlMs={}, jsonMs={}, bytes={}",
+                name, tSqlDone - tQueryStart, System.currentTimeMillis() - tSqlDone, body.length);
+        return body;
     }
 
     /** 规范化列名用于匹配：小写 + ':' → '_' */
@@ -1648,6 +1686,35 @@ public class KnowledgeGraphService {
     /** 执行 key 前缀范围查询，返回原始结果（供流式转换，避免中间 Map 层） */
     private cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult executeQuery(String path, int limit) {
         String sql = "SELECT * FROM " + path + " WHERE key >= 0 AND key < " + limit + ";";
+        try {
+            return iginxSession.executeSql(sql);
+        } catch (Exception e) {
+            log.error("查询图数据失败: {}, SQL: {}", path, sql, e);
+            throw new RuntimeException("查询图数据失败: " + path + ", " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 显式列裁剪的前缀查询。IGinX filesystem 引擎对 SELECT * 需展开全部列元数据，
+     * 显式列名在同样返回全部业务列的前提下明显更快；列名为空时回退 SELECT *。
+     */
+    private cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult executeQueryColumns(
+            String path, List<String> columns, int limit) {
+        String sql;
+        // 单侧 key < limit 即可命中 RangeSet 前缀索引，比 key>=0 AND key<limit 少一个范围条件
+        if (columns == null || columns.isEmpty()) {
+            sql = "SELECT * FROM " + path + " WHERE key < " + limit + ";";
+        } else {
+            StringBuilder sb = new StringBuilder("SELECT ");
+            for (int i = 0; i < columns.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                sb.append(columns.get(i));
+            }
+            sb.append(" FROM ").append(path).append(" WHERE key < ").append(limit).append(';');
+            sql = sb.toString();
+        }
         try {
             return iginxSession.executeSql(sql);
         } catch (Exception e) {

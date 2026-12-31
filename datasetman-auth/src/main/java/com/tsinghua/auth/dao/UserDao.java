@@ -16,6 +16,7 @@ import org.springframework.stereotype.Repository;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 用户数据访问对象 - 完全参考ModelFileService和AssociationRulesService实现方式
@@ -34,6 +35,25 @@ public class UserDao {
     
     @Autowired
     private IginXClient iginxClient;
+
+    /** 启动时预加载的认证用户缓存：只用于 JWT 认证，管理端列表仍直查 IGinX */
+    private final ConcurrentHashMap<String, UserEntity> authUserCache = new ConcurrentHashMap<>();
+    private volatile boolean authCacheLoaded = false;
+
+    /**
+     * 刷新认证用户缓存（应用启动完成 RBAC 初始化后调用，用户写操作后增量同步）
+     */
+    public void refreshAuthCache() {
+        List<UserEntity> users = queryAllUsers();
+        authUserCache.clear();
+        for (UserEntity user : users) {
+            if (user.getUsername() != null) {
+                authUserCache.put(user.getUsername(), user);
+            }
+        }
+        authCacheLoaded = true;
+        log.info("认证用户缓存已刷新: {} 个用户", authUserCache.size());
+    }
 
     /**
      * 查询用户 - 参考ModelFileService.queryMeta
@@ -68,7 +88,18 @@ public class UserDao {
      * @return 用户实体，如果不存在返回null
      */
     public UserEntity getUserByUsername(String username) {
-        return queryUser(username);
+        if (!authCacheLoaded) {
+            refreshAuthCache();
+        }
+        UserEntity cached = authUserCache.get(username);
+        if (cached != null) {
+            return cached;
+        }
+        UserEntity user = queryUser(username);
+        if (user != null) {
+            authUserCache.put(username, user);
+        }
+        return user;
     }
     
     /**
@@ -198,6 +229,9 @@ public class UserDao {
             writeClient.writePoints(userPoints);
             
             log.info("用户已保存: {}, 时间戳: {}", user.getUsername(), timestamp);
+            if (user.getUsername() != null) {
+                authUserCache.put(user.getUsername(), user);
+            }
         } catch (Exception e) {
             log.error("保存用户失败: {}", e.getMessage(), e);
             throw new RuntimeException("保存用户失败: " + e.getMessage(), e);
@@ -224,6 +258,7 @@ public class UserDao {
             iginxClient.getDeleteClient().deleteMeasurementsData(measurements, timestamp - 1, timestamp + 1);
             
             log.info("用户已删除: {}, 时间戳: {}", username, timestamp);
+            authUserCache.remove(username);
         } catch (Exception e) {
             log.error("删除用户失败: {}", e.getMessage(), e);
             throw new RuntimeException("删除用户失败: " + e.getMessage(), e);

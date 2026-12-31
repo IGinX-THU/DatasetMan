@@ -14,9 +14,11 @@ import javax.annotation.PostConstruct;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 角色数据访问对象 - 完全参考ModelFileService和AssociationRulesService实现方式
@@ -32,6 +34,44 @@ public class RoleDao {
     
     @Autowired
     private IginXClient iginxClient;
+
+    /** 启动时预加载的角色权限缓存：只用于鉴权，管理端列表仍直查 IGinX */
+    private final ConcurrentHashMap<String, Set<Permission>> rolePermissionCache = new ConcurrentHashMap<>();
+    private volatile boolean roleCacheLoaded = false;
+
+    /**
+     * 刷新角色权限缓存（应用启动完成 RBAC 初始化后调用，角色写操作后增量同步）
+     */
+    public void refreshRoleCache() {
+        List<RoleEntity> roles = queryAllRoles();
+        rolePermissionCache.clear();
+        for (RoleEntity role : roles) {
+            if (role.getRole() != null) {
+                rolePermissionCache.put(role.getRole(),
+                        role.getPermissions() == null ? Collections.emptySet() : role.getPermissions());
+            }
+        }
+        roleCacheLoaded = true;
+        log.info("角色权限缓存已刷新: {} 个角色", rolePermissionCache.size());
+    }
+
+    /**
+     * 鉴权专用：从缓存获取角色权限，未命中时回源查询并写入缓存
+     */
+    public Set<Permission> getRolePermissionsFromCache(String role) {
+        if (!roleCacheLoaded) {
+            refreshRoleCache();
+        }
+        Set<Permission> cached = rolePermissionCache.get(role);
+        if (cached != null) {
+            return cached;
+        }
+        RoleEntity entity = queryRole(role);
+        Set<Permission> permissions = entity != null && entity.getPermissions() != null
+                ? entity.getPermissions() : Collections.emptySet();
+        rolePermissionCache.put(role, permissions);
+        return permissions;
+    }
 
     /**
      * 查询角色 - 参考ModelFileService.queryMeta
@@ -113,6 +153,10 @@ public class RoleDao {
             writeClient.writePoints(rolePoints);
             
             log.info("角色已保存: {}, 时间戳: {}", role.getRole(), timestamp);
+            if (role.getRole() != null) {
+                rolePermissionCache.put(role.getRole(),
+                        role.getPermissions() == null ? Collections.emptySet() : role.getPermissions());
+            }
         } catch (Exception e) {
             log.error("保存角色失败: {}", e.getMessage(), e);
             throw new RuntimeException("保存角色失败: " + e.getMessage(), e);
@@ -139,6 +183,7 @@ public class RoleDao {
             iginxClient.getDeleteClient().deleteMeasurementsData(measurements, timestamp - 1, timestamp + 1);
             
             log.info("角色已删除: {}, 时间戳: {}", role, timestamp);
+            rolePermissionCache.remove(role);
         } catch (Exception e) {
             log.error("删除角色失败: {}", e.getMessage(), e);
             throw new RuntimeException("删除角色失败: " + e.getMessage(), e);

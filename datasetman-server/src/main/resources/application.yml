@@ -12,6 +12,11 @@ server:
     # 针对 Tomcat 服务器的最大请求大小设置
   tomcat:
     max-swallow-size: -1  # 禁用上传大小限制
+  compression:
+    enabled: true
+    mime-types: application/json,text/plain
+    min-response-size: 1024
+    # 大 JSON 响应（全量视图约数 MB）压缩后可显著缩短传输时间
 
 # IGinX连接配置（根据实际部署修改）
 iginx:

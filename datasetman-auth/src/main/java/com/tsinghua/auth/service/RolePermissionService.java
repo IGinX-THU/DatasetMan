@@ -166,7 +166,11 @@ public class RolePermissionService implements ApplicationContextAware {
                 log.info("IGinX中没有RBAC数据，初始化默认数据");
                 initializeDefaultData();
             }
-            
+
+            // 启动阶段一次性加载用户与角色权限到内存缓存，后续鉴权不再访问 IGinX
+            userDao.refreshAuthCache();
+            roleDao.refreshRoleCache();
+
         } catch (Exception e) {
             log.error("初始化RBAC数据失败: {}", e.getMessage(), e);
         }
@@ -289,8 +293,7 @@ public class RolePermissionService implements ApplicationContextAware {
      * 根据角色获取权限集合 - 直接从IGinX查询
      */
     public Set<Permission> getRolePermissions(String role) {
-        RoleEntity roleEntity = roleDao.queryRole(role);
-        return roleEntity != null ? roleEntity.getPermissions() : Collections.emptySet();
+        return roleDao.getRolePermissionsFromCache(role);
     }
     
     /**

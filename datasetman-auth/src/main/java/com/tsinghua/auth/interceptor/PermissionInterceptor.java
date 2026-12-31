@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
@@ -109,28 +110,23 @@ public class PermissionInterceptor implements HandlerInterceptor {
         if (authentication == null || !authentication.isAuthenticated()) {
             return null;
         }
-        
-        String username = authentication.getName();
-        try {
-            UserEntity user = userDao.queryUser(username);
-            return user != null ? user.getRole() : null;
-        } catch (Exception e) {
-            log.error("查询用户 {} 失败: {}", username, e.getMessage());
-            return null;
+        // 认证阶段已把角色写入 authorities（ROLE_xxx），直接复用，避免每次请求再查一次 IGinX 用户表
+        if (authentication.getAuthorities() != null) {
+            for (GrantedAuthority authority : authentication.getAuthorities()) {
+                String role = authority.getAuthority();
+                if (role != null && role.startsWith("ROLE_")) {
+                    return role.substring(5);
+                }
+            }
         }
+        return null;
     }
     
     /**
      * 根据角色获取权限集合
      */
     private Set<Permission> getRolePermissions(String role) {
-        try {
-            RoleEntity roleEntity = roleDao.queryRole(role);
-            return roleEntity != null ? roleEntity.getPermissions() : Collections.emptySet();
-        } catch (Exception e) {
-            log.error("查询角色 {} 权限失败: {}", role, e.getMessage());
-            return Collections.emptySet();
-        }
+        return roleDao.getRolePermissionsFromCache(role);
     }
     
     /**
