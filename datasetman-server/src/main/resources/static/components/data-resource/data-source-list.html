@@ -1,4 +1,23 @@
 <div class="data-source-list">
+    <!-- SQL 查询区：与知识图谱查询页、SQL 脚本管理页一样，查询与列表上下分离 -->
+    <div class="ds-query-card">
+        <div class="filter-header">数据查询</div>
+        <div class="ds-query">
+            <span class="ds-query-label">SQL查询</span>
+            <textarea id="dsSqlQueryInput" rows="3" spellcheck="false"
+                      placeholder="输入 SQL，按 Ctrl+Enter 运行；留空则查询左侧选中的数据节点"></textarea>
+            <span class="ds-view-label">数据视图</span>
+            <select id="dsModalitySwitch" class="ds-select" title="手动切换显示组件">
+                <option value="time_series">时序数据视图</option>
+                <option value="file_system" selected>文件数据视图</option>
+                <option value="relational">关系数据视图</option>
+                <option value="semi_structured">半结构化数据视图</option>
+                <option value="key_value">键值数据视图</option>
+            </select>
+            <button type="button" class="toolbar-btn blue" id="dsSqlExecuteBtn">运行</button>
+        </div>
+    </div>
+
     <div class="db-table-card">
         <div class="table-toolbar">
             <button class="toolbar-btn green" type="button" id="addDataSourceBtn">新增数据源</button>

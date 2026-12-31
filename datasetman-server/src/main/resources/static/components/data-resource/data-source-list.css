@@ -23,6 +23,68 @@
     box-shadow: var(--shadow-sm);
 }
 
+/* SQL 查询卡片：与 .db-table-card 上下分块，与知识图谱查询页/SQL 脚本管理页同结构 */
+.ds-query-card {
+    background: var(--bg-primary);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-tertiary);
+    padding: var(--spacing-xl) var(--spacing-lg) var(--spacing-lg);
+    box-shadow: var(--shadow-sm);
+    margin-bottom: var(--spacing-lg);
+}
+.ds-query-card .filter-header {
+    font-size: var(--font-size-md);
+    color: var(--text-secondary);
+    margin-bottom: var(--spacing-lg);
+}
+.ds-query {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.ds-query-label, .ds-view-label {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 700;
+    color: #333;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    white-space: nowrap;
+}
+.ds-view-label {
+    font-family: var(--font-family-primary);
+    font-weight: 600;
+    color: #555;
+}
+.ds-query textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 76px;
+    min-height: 56px;
+    resize: vertical;
+    border: 1px solid #d1d5db;
+    border-radius: 4px;
+    padding: 8px 10px;
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    font-size: 12px;
+    line-height: 18px;
+    color: #1f2329;
+    outline: none;
+    white-space: pre-wrap;
+    box-sizing: border-box;
+}
+.ds-query textarea:focus { border-color: #4c89ff; }
+.ds-select {
+    flex-shrink: 0;
+    height: 34px;
+    border: 1px solid #d1d5db;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #1f2329;
+    background: #fff;
+    padding: 0 6px;
+    outline: none;
+}
+
 .table-toolbar {
     display: flex;
     gap: var(--spacing-sm);
@@ -137,4 +199,10 @@
 :host-context(html.dark-mode) .data-table th, .table th { background: #1e1f24 !important; border: 1px solid #3a3b42 !important; color: #c6ccd8 !important; }
 :host-context(html.dark-mode) .data-table td, .table td { border: 1px solid #26262a !important; }
 :host-context(html.dark-mode) .table-wrapper { border: 1px solid #3a3b42 !important; }
+:host-context(html.dark-mode) .ds-query-card { border-color: #3a3b42; }
+:host-context(html.dark-mode) .ds-query-label { color: #e0e0e0; }
+:host-context(html.dark-mode) .ds-view-label { color: #bbb; }
+:host-context(html.dark-mode) .ds-query textarea,
+:host-context(html.dark-mode) .ds-select { background: #232327; border-color: #404040; color: #e0e0e0; }
+:host-context(html.dark-mode) .ds-query textarea:focus { border-color: #4c89ff; }
 /* DARK_MODE_SWEEP_END */

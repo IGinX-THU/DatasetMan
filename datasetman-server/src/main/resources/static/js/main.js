@@ -106,22 +106,28 @@ document.addEventListener('DOMContentLoaded', function() {
     // 全局变量：跟踪当前选中的数据源
     let selectedDataSource = null;
 
-    // 数据模态切换下拉选
+    // 数据模态切换下拉选（ribbon 与数据源管理页面两处共用）
+    function handleDataViewModeChange(selectedModality) {
+        console.log('手动切换视图为:', selectedModality);
+        if (window.sqlQueryState && typeof window.sqlQueryState.setMode === 'function') {
+            window.sqlQueryState.setMode(selectedModality);
+        }
+        // 区分当前工作区展示的数据来源：SQL 查询结果 -> 本地重路由，不调用接口；
+        // 左侧节点数据 -> 用新模态重新加载当前节点
+        if (window.sqlQueryState && window.sqlQueryState.isResultActive()) {
+            window.sqlQueryState.reroute(selectedModality);
+            return;
+        }
+        // 临时用选中模态重新加载当前节点
+        if (selectedDataSource) {
+            displayNodeByModality(selectedDataSource, selectedModality);
+        }
+    }
+    window.handleDataViewModeChange = handleDataViewModeChange;
     const modalitySwitch = document.getElementById('modalitySwitch');
     if (modalitySwitch) {
         modalitySwitch.addEventListener('change', function() {
-            const selectedModality = this.value;
-            console.log('手动切换视图为:', selectedModality);
-            // 区分当前工作区展示的数据来源：SQL 查询结果 -> 本地重路由，不调用接口；
-            // 左侧节点数据 -> 用新模态重新加载当前节点
-            if (window.sqlQueryState && window.sqlQueryState.isResultActive()) {
-                window.sqlQueryState.reroute(selectedModality);
-                return;
-            }
-            // 临时用选中模态重新加载当前节点
-            if (selectedDataSource) {
-                displayNodeByModality(selectedDataSource, selectedModality);
-            }
+            handleDataViewModeChange(this.value);
         });
     }
     
@@ -2514,6 +2520,9 @@ function showVisualAnalysis() {
                         // 每次点击节点时，下拉选自动跟随节点模态（空则默认时序视图）
                         if (modalitySwitch) {
                             modalitySwitch.value = dataModality;
+                        }
+                        if (window.sqlQueryState && typeof window.sqlQueryState.setMode === 'function') {
+                            window.sqlQueryState.setMode(dataModality);
                         }
 
                         displayNodeByModality(fullPath, dataModality);

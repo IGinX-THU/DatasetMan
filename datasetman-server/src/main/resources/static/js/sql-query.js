@@ -1,6 +1,6 @@
 /**
  * SQL 快捷查询
- * ribbon-bar 内联 SQL 输入框：输入 SQL（Ctrl+Enter 或点击“执行”）运行查询，
+ * ribbon-bar 内联 SQL 输入框 / 数据源管理页面 SQL 查询框：输入 SQL（Ctrl+Enter 或点击运行按钮）运行查询，
  * 结果不使用独立面板，而是交给“数据视图”下拉当前选择的视图组件展示：
  *   time_series    -> data-visualization（时序图表）
  *   relational     -> database-table（关系表格）
@@ -168,11 +168,27 @@
         }
     }
 
-    async function executeSQL() {
-        const input = document.getElementById('sqlQueryInput');
-        if (!input) return;
+    // ribbon 与数据源管理页面两处入口保持输入内容与视图选项同步
+    function syncSqlInputs(sql) {
+        const sidebarInput = document.getElementById('sqlQueryInput');
+        if (sidebarInput) sidebarInput.value = sql;
+        const dsInput = document.querySelector('data-source-list')?.shadowRoot?.querySelector('#dsSqlQueryInput');
+        if (dsInput) dsInput.value = sql;
+    }
 
-        let sql = (input.value || '').trim();
+    function syncModeSelects(mode) {
+        const sidebarMode = document.getElementById('modalitySwitch');
+        if (sidebarMode) sidebarMode.value = mode;
+        const dsMode = document.querySelector('data-source-list')?.shadowRoot?.querySelector('#dsModalitySwitch');
+        if (dsMode) dsMode.value = mode;
+    }
+
+    async function executeSQL(options) {
+        const opts = (options && 'sql' in options) ? options : {};
+        const input = document.getElementById('sqlQueryInput');
+        if (!input && !('sql' in opts)) return;
+
+        let sql = (opts.sql != null ? String(opts.sql) : (input.value || '')).trim();
         if (!sql) {
             const path = getSelectedNodePath();
             if (!path) {
@@ -181,9 +197,11 @@
             }
             sql = `SELECT * FROM ${path}`;
         }
+        syncSqlInputs(sql);
 
         // 与 index.html 中 modalitySwitch 的默认选中项保持一致（文件数据视图）
-        const mode = (document.getElementById('modalitySwitch') || {}).value || 'file_system';
+        const mode = opts.mode || (document.getElementById('modalitySwitch') || {}).value || 'file_system';
+        syncModeSelects(mode);
 
         if (typeof window.showGlobalLoading === 'function') {
             window.showGlobalLoading('正在执行 SQL ...');
@@ -223,7 +241,7 @@
         const input = document.getElementById('sqlQueryInput');
         const btn = document.getElementById('btn-sql-execute');
 
-        if (btn) btn.addEventListener('click', executeSQL);
+        if (btn) btn.addEventListener('click', () => executeSQL());
         if (input) {
             // Ctrl+Enter 执行；普通回车保留换行
             input.addEventListener('keydown', (e) => {
@@ -241,6 +259,9 @@
         isResultActive: function () {
             return this._sqlActive;
         },
+        // 数据源管理页面 SQL 查询栏入口
+        execute: executeSQL,
+        setMode: syncModeSelects,
         // 用指定视图重新渲染上一次 SQL 结果（纯本地路由，不发任何请求）：
         // 只有文件数据视图会做结果解析，其它视图按原样展示
         reroute: function (mode) {

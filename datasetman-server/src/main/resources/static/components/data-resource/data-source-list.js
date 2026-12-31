@@ -42,6 +42,35 @@ class DataSourceList extends HTMLElement {
                 this.loadDataSources();
             });
         }
+
+        // SQL 查询栏：与左侧 SQL 搜索共用 sql-query.js 执行链路
+        const sqlInput = this.shadowRoot.querySelector('#dsSqlQueryInput');
+        const sqlBtn = this.shadowRoot.querySelector('#dsSqlExecuteBtn');
+        const modalitySelect = this.shadowRoot.querySelector('#dsModalitySwitch');
+        const runSql = () => {
+            if (window.sqlQueryState && typeof window.sqlQueryState.execute === 'function') {
+                window.sqlQueryState.execute({
+                    sql: (sqlInput?.value || ''),
+                    mode: modalitySelect?.value
+                });
+            }
+        };
+        if (sqlBtn) sqlBtn.addEventListener('click', runSql);
+        if (sqlInput) {
+            sqlInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    runSql();
+                }
+            });
+        }
+        if (modalitySelect) {
+            modalitySelect.addEventListener('change', () => {
+                if (typeof window.handleDataViewModeChange === 'function') {
+                    window.handleDataViewModeChange(modalitySelect.value);
+                }
+            });
+        }
     }
 
     async loadDataSources() {
